@@ -221,6 +221,29 @@ def _index(features: list[dict]):
     return (STRtree(shapes) if shapes else None), shapes, keep
 
 
+def _union_links(feats_in, owners) -> str:
+    """Every delivery supplier on any of the areas a detection fell in."""
+    out = set()
+    for i in owners:
+        raw = (feats_in[i].get("properties") or {}).get(
+            "harp_delivery_suppliers") or "[]"
+        try:
+            out |= {str(x).upper() for x in json.loads(raw) if x}
+        except (TypeError, ValueError):
+            pass
+    return json.dumps(sorted(out))
+
+
+def _union_basis(feats_in, owners) -> str:
+    """What those links rest on, strongest first where they differ."""
+    order = ["delivered", "pool", "location", "routing", "supplier", "own",
+             "unrouted"]
+    seen = {str((feats_in[i].get("properties") or {}).get(
+        "harp_delivery_basis") or "") for i in owners}
+    ranked = [b for b in order if b in seen]
+    return ranked[0] if ranked else ""
+
+
 def _supplier_of(feature: dict) -> str:
     p = feature.get("properties") or {}
     return str(p.get("harp_supplier_code") or p.get("harp_supplier")
@@ -407,6 +430,15 @@ def enrich(tenure: list[dict], catchments: list[dict], detections: list[dict],
                         _candidate_list(feats_in, owners, weights)
                         if len(owners) > 1 else ""),
                     "harp_producer_count": len(owners),
+                    # Every chip delivery this harvest can have entered
+                    # through: the union across every area it fell in, the
+                    # named owner and all the candidates alike. A supplier
+                    # who is only a candidate - a small mill sharing a
+                    # district with a bigger one - used to have no plot it
+                    # could be traced to, because a walkback checked only the
+                    # name.
+                    "harp_delivery_suppliers": _union_links(feats_in, owners),
+                    "harp_delivery_basis": _union_basis(feats_in, owners),
                     "harp_district": p.get("harp_district", ""),
                     "harp_parent_kind": p.get("harp_geometry_kind", ""),
                     "harp_parent_area_ha": p.get("harp_area_ha", ""),
@@ -528,11 +560,63 @@ def merge(harvest: list[dict], b_prime: list[dict],
             dropped += 1
         else:
             dropped += 1
-    out.extend(f for _r, f in best.values())
+    kept = [f for _r, f in best.values()]
+
+    # A detection inside an area the producer declared is that same harvest,
+    # found a second time. The declared area is already in the month, finished
+    # and taken at the producer's word; the detection is the same ground placed
+    # by whichever search area it happened to fall in, and was often named for
+    # a different supplier entirely. January declared 16 pieces of Mosaic's
+    # ground twice that way, 4 to 26 ha each, under Comox Valley Shakes and
+    # Coastland.
+    #
+    # The same reasoning as the tier rule above: the stronger claim stands and
+    # the weaker one adds nothing.
+    inside = 0
+    declared = [f for f in harvest
+                if (f.get("properties") or {}).get("harp_geometry_kind")
+                == "producer_declared" and f.get("geometry")]
+    if declared and kept:
+        try:
+            from shapely.geometry import shape
+            from shapely.strtree import STRtree
+            shapes = [shape(f["geometry"]) for f in declared]
+            tree = STRtree(shapes)
+            survivors = []
+            for f in kept:
+                try:
+                    g = shape(f["geometry"])
+                except Exception:
+                    survivors.append(f)
+                    continue
+                covered = False
+                for i in tree.query(g):
+                    d = shapes[int(i)]
+                    if g.geom_type == "Point":
+                        covered = d.contains(g)
+                    else:
+                        area = g.area
+                        covered = bool(area) and (
+                            g.intersection(d).area / area >= 0.5)
+                    if covered:
+                        break
+                if covered:
+                    inside += 1
+                else:
+                    survivors.append(f)
+            kept = survivors
+        except ImportError:
+            pass
+
+    out.extend(kept)
     if dropped and log:
         log("  {:,} weaker attribution(s) dropped - a detection inside a "
             "registered block is already placed more tightly than a district "
             "can place it".format(dropped))
+    if inside and log:
+        log("  {:,} detection(s) dropped inside an area the producer "
+            "declared - the same harvest, already in the month at the "
+            "producer's word".format(inside))
     return out
 
 

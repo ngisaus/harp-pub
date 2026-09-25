@@ -51,7 +51,7 @@ Every figure this module produces is bone-dry tonnes.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 # How a delivered source is treated. The register's own ORIGIN_TYPE decides,
 # with the supplier code distinguishing a toll chipper from any other yard
@@ -76,6 +76,22 @@ TOLL_CHIPPERS = {
     "FFP": ["FRANKLIN CUSTOM"],
     "CAHOY": ["CHIPS AHOY"],
     "LONGHOH": ["LONGHOH"],
+    # The client's own logs, chipped at S&R's yard and barged back. The
+    # register classes these as yard receipts, which is right - they are the
+    # client's material - but it routes no log marks to S&R, so its pool
+    # falls back to the log purchases routed nowhere else. See plan_month.
+    "S&R": ["S&R YARD"],
+}
+
+
+# Log sort yards and the chipper each feeds, by the location code the scale
+# returns carry. Every sort yard the register names routes to DCT - "SB4
+# Jordan River-DCT", "Mud Bay-DCT", "Coastland-DCT" - and the boom locations
+# line up with them: JDR holds only JAG booms, CLN the MUD booms, CLM the
+# CLRDLS booms. Taken as DCT's yards on the client's side's say-so, pending
+# confirmation; the config can correct it.
+CHIPPER_YARDS = {
+    "DCT": ["CLM", "CLN", "JDR"],
 }
 
 
@@ -84,10 +100,99 @@ def settings(cfg) -> dict:
     chippers = dict(TOLL_CHIPPERS)
     for code, names in (s.get("toll_chippers") or {}).items():
         chippers[str(code).upper()] = [str(n).upper() for n in names]
+    yards = {k: list(v) for k, v in CHIPPER_YARDS.items()}
+    for code, locs in (s.get("chipper_yards") or {}).items():
+        yards[str(code).upper()] = [str(x).strip().upper() for x in locs]
     return {"toll_chippers": chippers,
+            "chipper_yards": yards,
             # Below this share of a month, a kind is not worth its own line in
             # the summary - it goes in with the rest.
             "report_floor": float(s.get("report_floor", 0.005))}
+
+
+# ─────────────────────────── a mark to its chipper ─────────────────────────
+
+class MarkRouter:
+    """Which chipper a timber mark's logs went to, and what that rests on.
+
+    A plot resolved from a mark carries the mark's producer. A lot's walkback
+    arrives holding chip deliveries, whose supplier for toll-chipped fibre is
+    the chipper - DCT, Mid Island - not the producer. This is the step that
+    connects the two: a plot is reachable through the chipper its logs went
+    to.
+
+    Most certain first:
+
+      location    the mark's boom arrived at a chipper's sort yard
+      routing     the register routes the mark to a chipper
+      supplier    the mark's supplier sends its other marks there
+      unrouted    none of those - every toll chipper that delivered in the
+                  month, so the mark stays traceable from any of them
+
+    Returns a list, because a mark can arrive at more than one yard.
+    """
+
+    def __init__(self, register, chippers: dict, yards: dict,
+                 arrivals=None):
+        self.chippers = chippers
+        self.yard_of = {str(loc).upper(): code
+                        for code, locs in (yards or {}).items()
+                        for loc in locs}
+        self.route, self.supplier_of = {}, {}
+        by_supplier = defaultdict(Counter)
+        for r in register or []:
+            if str(r.get("PRODUCT_TYPE") or "").strip().upper() != "LOG":
+                continue
+            mark = str(r.get("UNITID") or "").strip().upper()
+            supp = str(r.get("SUPPID") or "").strip().upper()
+            if not mark:
+                continue
+            dest = _destination(r.get("NAME"), chippers)
+            if dest:
+                self.route[mark] = dest
+                by_supplier[supp][dest] += 1
+            if supp:
+                self.supplier_of[mark] = supp
+        # A supplier's usual chipper, where it has one. Mosaic sends 47 of its
+        # 50 registered marks to DCT.
+        self.usual = {s: c.most_common(1)[0][0]
+                      for s, c in by_supplier.items() if c}
+        self.arrived = {}
+        for a in arrivals or []:
+            mark = str(a.get("identifier") or "").strip().upper()
+            if not mark:
+                continue
+            e = self.arrived.setdefault(mark, {"locations": set(),
+                                               "supplier": ""})
+            for loc in str(a.get("location") or "").split(";"):
+                if loc.strip():
+                    e["locations"].add(loc.strip().upper())
+            if a.get("supplier") and not e["supplier"]:
+                e["supplier"] = str(a["supplier"]).split(";")[0].strip().upper()
+
+    def for_mark(self, mark: str, supplier: str = "") -> tuple:
+        """([chipper, ...], basis) for one mark. An empty list is unrouted."""
+        m = str(mark or "").strip().upper()
+        arrived = self.arrived.get(m) or {}
+        at_yards = sorted({self.yard_of[loc]
+                           for loc in arrived.get("locations", ())
+                           if loc in self.yard_of})
+        if at_yards:
+            return at_yards, "location"
+        if m in self.route:
+            return [self.route[m]], "routing"
+        supp = (self.supplier_of.get(m) or arrived.get("supplier")
+                or str(supplier or "").strip().upper())
+        if supp in self.usual:
+            return [self.usual[supp]], "supplier"
+        return [], "unrouted"
+
+    def for_supplier(self, supplier: str) -> tuple:
+        """([chipper], basis) for a producer with no mark of its own to go by."""
+        s = str(supplier or "").strip().upper()
+        if s in self.usual:
+            return [self.usual[s]], "supplier"
+        return [], "unrouted"
 
 
 # ──────────────────────────────── the plan ─────────────────────────────────
@@ -134,6 +239,18 @@ def _destination(name: str, chippers: dict) -> str:
     return ""
 
 
+def _is_mark(value) -> bool:
+    """Whether a register identifier can be a timber mark.
+
+    The register puts a supplier's name in the identifier column for some
+    log purchases - INTERFOR, TIMBERSALE, ASHLAUR. A BC timber mark is at
+    most six characters, and every one of those is seven or more, so length
+    tells them apart where the shape of the identifier does not.
+    """
+    v = str(value or "").strip().replace("'", "")
+    return 3 <= len(v) <= 6
+
+
 def mark_pools(register: list[dict], chippers: dict) -> dict:
     """The identifiers routed to each chipper.
 
@@ -167,6 +284,18 @@ def plan_month(deliveries: list[dict], register: list[dict], month: str = "",
     chippers = opts["toll_chippers"]
     by_source = {str(r.get("SOURCEID") or "").strip(): r for r in register}
     pools = mark_pools(register, chippers)
+    # Log purchases the register sends to no chipper at all. A chipper that
+    # delivered but has nothing routed to it takes these as its pool: the
+    # client's own logs had to come from somewhere, and these are the ones
+    # not already accounted to another chipper. Looser than a real routing,
+    # but real registered ground rather than none - and a pool is already
+    # P2a, which says "one of these", not "this one".
+    routed = {i for v in pools.values() for i in v}
+    unrouted = sorted({
+        str(r.get("UNITID") or "").strip() for r in register
+        if str(r.get("PRODUCT_TYPE") or "").strip().upper() == "LOG"
+        and _is_mark(r.get("UNITID"))
+        and str(r.get("UNITID") or "").strip() not in routed})
 
     arrived = defaultdict(lambda: {"bdt": 0.0, "loads": 0, "first": "",
                                    "last": ""})
@@ -220,6 +349,10 @@ def plan_month(deliveries: list[dict], register: list[dict], month: str = "",
                 code = _destination(entry["supplier_name"], chippers)
             entry["chipper"] = code
             entry["pool"] = pools.get(code, [])
+            entry["pool_basis"] = "routed"
+            if not entry["pool"] and unrouted:
+                entry["pool"] = list(unrouted)
+                entry["pool_basis"] = "unrouted"
         plan.append(entry)
 
     plan.sort(key=lambda e: -e["bdt"])
@@ -322,7 +455,8 @@ def to_records(plan: list[dict], log=print) -> tuple:
         if e["kind"] == TOLL and e["pool"]:
             pooled.setdefault(e.get("chipper") or e["supplier"],
                               {"pool": e["pool"], "bdt": 0.0,
-                               "sources": []})
+                               "sources": [],
+                               "basis": e.get("pool_basis", "routed")})
             slot = pooled[e.get("chipper") or e["supplier"]]
             slot["bdt"] += e["bdt"]
             slot["sources"].append(e["source_id"])
@@ -343,6 +477,11 @@ def to_records(plan: list[dict], log=print) -> tuple:
     if pooled:
         log("  {} toll chipper(s), {} identifier(s) between them".format(
             len(pooled), sum(len(p["pool"]) for p in pooled.values())))
+        for code, p in sorted(pooled.items()):
+            if p.get("basis") == "unrouted":
+                log("    {}: no marks are routed to it, so its pool is the {} "
+                    "log purchase(s) routed to no other chipper".format(
+                        code, len(p["pool"])))
     if none:
         log("  {} source(s) with no identifier - a search area is the "
             "ceiling".format(len(none)))

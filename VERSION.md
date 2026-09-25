@@ -4,8 +4,8 @@ The version lives in `pyproject.toml` and `harp/__init__.py`. This file records
 what changed and why; it does not assert a version of its own, because a third
 place to update is a third place to forget.
 
-Documents version separately. `docs/HARP_Design_v1_1_0.md` and
-`docs/HPA1_Decisions_Log_v1_6.md` carry their own numbers and are not expected
+Documents version separately. `docs/HARP_Design_v1_2_0.md` and
+`docs/HPA1_Decisions_Log_v1_7.md` carry their own numbers and are not expected
 to match the package.
 
 ---
@@ -29,6 +29,433 @@ saying which one is the only way to find out.
 **And the written-file list is deduplicated before it is printed** rather than
 after. The fix was there but sat below the loop that prints it, so the
 returned value was right and the log still showed the month file twice.
+
+## 0.44.x — a submission too large to post
+
+March came to 39.76 MB and the service refused it with HTTP 413, where
+January was 1.29 MB with the same number of features.
+
+How large a month is depends on how much of it dissolves into a district. A
+district polygon swallows thousands of pool blocks into one outline; without
+one, those blocks stay separate and carry every vertex. Which districts a
+month has follows from who delivered, so it varies month to month and cannot
+be hoped about.
+
+**The submission is now sent in batches under what the service accepts** -
+25 MB by default, `sources.detection.max_submit_mb`. The parts are the same
+parts, so nothing about what is searched changes; each batch is a job of its
+own and their detections are read together. A month that fits is sent as it
+is, in one piece, as before.
+
+## 0.45.2 — a detection inside a declared area is the same harvest
+
+A producer's declared area is finished and taken at their word. A detection
+falling inside one is that same ground found a second time, placed by
+whichever search area it happened to land in - and often named for a
+different supplier: January declared pieces of Mosaic's ground a second time
+under Comox Valley Shakes and Coastland.
+
+The weaker claim is dropped, on the same reasoning as the tier rule beside
+it: knowing a harvest sits in an area its producer declared places it more
+tightly than a district can.
+
+Half of the detection must be inside to count. Of January's eight detections
+touching a declared area, six are half or more inside and go; two extend well
+beyond it, at 31% and 19%, and stay - dropping those would throw away real
+ground the declared area does not cover.
+
+Declared areas themselves are untouched, and anything resolved from an
+identifier still passes through without competing.
+
+## 0.45.1 — ProductionPlace is unique across a submission
+
+A timber mark names a harvest, and one harvest can hold several cut blocks,
+so the mark alone repeated: January had 28 marks shared by 145 features, one
+of them used fifteen times, and validation raised 174 duplicates. A value
+naming fifteen plots identifies none of them.
+
+Repeats are numbered in the order they appear - `A82'-0001` and so on. A
+value used once is left exactly as it is, so the common case still reads as
+the bare mark. The suffix is `-0001` rather than `_001` because eudr_clean
+strips a trailing underscore-number before numbering exploded parts, and
+would undo it.
+
+## 0.45.x — the ground decides the country
+
+Validation on a real month found 39 plots declared in the wrong country.
+They were not border-precision cases: a median of 54 kilometres inside
+Washington, the furthest 80, and not one within a kilometre of the line.
+
+**The country came from the supplier's registered jurisdiction.** Alta Forest
+Products mills at Morton, Washington and is registered as "BRITISH COLUMBIA",
+so every detection in its search area was declared Canadian. Where a plot is
+is a fact about the plot, not about the company that sold it: the country now
+comes from the plot's own coordinates. A producer's own file still wins - they
+know where they cut, and their areas are declared rather than found.
+
+**And the geometry test itself was wrong twice**, in ways that only showed up
+once it was being relied on:
+
+- Vancouver Island reaches down to about 48.3 N, below the 49th parallel, so
+  Mosaic's blocks near Port Renfrew read as Washington. The boundary through
+  Juan de Fuca Strait is now used beneath the 49th.
+- The Alaska panhandle reaches south to 54.7 N and lies west of a boundary
+  that swings inland going north, so Viking Lumber's ground at Klawock read
+  as British Columbia. The panhandle is now recognised.
+
+Checked against twenty-one known places. Calgary still reads BC and Portland
+WA, both a hair off on a province or state line - neither changes a country,
+and both predate this.
+
+For January this moves 36 plots to the United States and leaves one flagged
+plot, at Comox, which our own test puts firmly in British Columbia - the
+checker's coastline, not ours.
+
+## 0.44.6 — a detection's country comes from its own ground
+
+Weyerhaeuser is registered as "BRITISH COLUMBIA, WASHINGTON". A supplier
+spanning two countries has no single answer, so the country was left empty
+rather than guessed - and 93 of June's detections went out with no
+`ProducerCountry`, which EUDR requires.
+
+But a detection is not the supplier. It is a piece of ground, and we have its
+coordinates. Where the supplier is ambiguous and the feature is not, the
+feature answers - through the same coarse test a producer's declared areas
+already use. June's 93 are Washington, and read US. No feature that already
+had a country changed.
+
+A feature with an ambiguous supplier and no geometry still goes out with the
+field omitted, as before.
+
+## 0.44.5 — batch files are cleaned up
+
+A batched month left twenty-one files of about two megabytes each - forty a
+month, for nothing. Every part of them is in the union beside them, which is
+kept, so any of them rebuilds from it. They are removed once they have been
+answered.
+
+The raw responses stay. Those are the service's own answers and cannot be
+rebuilt. So does a batch whose job failed, which is the one somebody will
+want to look at.
+
+## 0.44.4 — the join back, resumed
+
+`harp enrich` - which `harp detect` hands to - had the same two faults as
+`harp detect` did: it looked for the areas under the older flat filenames, so
+it reported "none found" for all three and joined a month's detections to
+nothing, and it filtered them to the bare month, discarding every detection
+from the earlier part of the window the submission had asked for - 493 of
+1,023 in one case.
+
+It now reads the month's run folder and uses the run's window.
+
+**One thing it still cannot do:** rank candidate producers by tonnage, which
+needs the delivery record. It says so rather than leaving it to be noticed.
+`harp run --month` produces a ranked month.
+
+## 0.44.3 — the configured batch size reaches every submitter
+
+`harp detect` called the detection API without passing the limit, so it used
+the built-in default and a limit set in config had no effect on the very
+command that needed it. All three submitters - the run, `harp detect` and the
+dating probe - now take it from one helper, and a test holds them to it.
+
+## 0.44.2 — batches of 2 MB
+
+39.8 MB was refused with HTTP 413; 25 MB and 10 MB were both accepted and
+then failed inside the service, on its own connection to BigQuery. The two
+months that have gone through were 1.3 and 1.5 MB. `max_submit_mb` is set to
+2 in both configs.
+
+If 2 MB also fails it is not size, and the next thing to try is thinning the
+geometry before submission - a search area is crude by nature and carries far
+more vertices than it needs.
+
+## 0.44.1 — resuming a detection, and a smaller batch
+
+**`harp detect --month` could not find a run's output.** It looked for
+`outbox/tenure-blocks-*.geojson`, the flat names of an older layout; a run
+writes into `outbox/2026-03_run-100314/1-resolved/`. Resuming a failed
+detection said there was nothing to submit. It now looks in the month's run
+folders first, newest, and falls back to the flat names.
+
+**And it searched the wrong window.** `--month 2026-03` took March alone,
+where the run it was resuming used January to March. It uses the run's window
+now.
+
+**Batches are 10 MB rather than 25.** A 25 MB batch was accepted and the job
+behind it failed. More, smaller jobs cost only time.
+
+## Documentation, as of 21 September 2026
+
+`docs/HARP_Design_v1_2_0.md` and `docs/HPA1_Decisions_Log_v1_7.md`, with the
+README and the reference data README beside them.
+
+The design document gained section 3N - the pulp groups and the delivery link,
+which together are what a lot is matched on - and its sections on the lot
+walkback, what arrived, log deliveries, harvest dates, species, gaps, search
+areas, reference data and the output fields were brought up to date. The
+baseline carries January to July's real supply split, and the open questions
+list what the client has still to confirm.
+
+The README's monthly workflow had been assembled out of order - 1, 2, 3, 3b,
+4, 5, 6, 6b, then 1b, 3b again, 3c, 7b, 7c, 7d, 6b again, 7 - and is rewritten
+as the sixteen steps a run actually takes, in order.
+
+The barge figure in the 0.41 notes is corrected: 136,076 BDT and 24%, not
+about 160,000 and thirty per cent.
+
+## 0.43.1 — one walkback, and the library reachable at last
+
+**The desktop window had its own copy of the walkback**, and it fell behind
+every change: it matched plots by the named supplier only and read a single
+delivery file, so it missed candidates, toll chippers' pool blocks and
+log-arrival plots, and called large lots short. The geometry pull and the
+delivery reading now live in `lots.py`, and `harp lot` and the window both
+call them, so the two cannot drift apart again.
+
+**`harp lot` could never reach the intake library.** It demanded a single
+delivery file before anything else, and given a drop folder took that one
+month's record - so every walkback ran through one month, and the
+multi-month reading added in 0.35 was never used. It now takes a named file,
+then the intake library, then the drop's own record. The window has a switch
+for the same, on by default, since its delivery field is filled from
+whichever drop was picked.
+
+**Days back is measured from the lot's finish**, where the walk starts. It was
+measured from the start, and came out negative inside the production window.
+
+## 0.43.x — every plot knows which chip deliveries it can enter through
+
+A lot's walkback arrives holding chip deliveries and asks the library which
+plots came in through them. The plots said only who harvested them. For
+sawmill chips that is the same supplier; for toll-chipped fibre the delivery's
+supplier is the chipper - DCT, Mid Island - and the plots were labelled with
+Mosaic or the log seller. A DCT walkback walked straight past Mosaic's areas
+and the cut blocks its logs came from, and took DCT's own district instead.
+And a small mill sharing a district with a bigger one was only ever a
+candidate on its plots, never the named owner, so a walkback that checked the
+name found nothing for it.
+
+**Every plot now carries `harp_delivery_suppliers`** - the chip deliveries it
+can enter through - and `harp_delivery_basis`, what that rests on. A search
+area is reached through its own supplier; a pool block through its chipper;
+a log-arrival block or parcel through the chipper its mark went to - by the
+boom's sort yard, then the register's routing, then the supplier's usual
+chipper; a producer's declared area through the producer's usual chipper.
+A mark with no route at all is linked to every toll chipper that delivered
+that month, so it stays traceable from any of them.
+
+**A detection takes the union across every area it falls in** - the named
+owner and every candidate. The name on the plot is unchanged.
+
+**The walkback matches on that list**, and for log-arrival and declared plots
+also reads the two months before, since logs are chipped after they arrive.
+Months built before the list existed walk back as they did.
+
+**Sort yards are configured** - `chipper_yards`, `DCT: CLM, CLN, JDR` - taken as
+DCT's pending the client's confirmation.
+
+**Search areas only for merchant suppliers who delivered that month.** They were
+built for everyone in the standing register, which put 144 plots into January
+for four suppliers who delivered nothing all year. Pure toll chippers get none
+either: their fibre is the client's logs, traced through the pool, and a
+district round the chipper would be a false origin.
+
+**Pool blocks carry their chipper as a field**, and de-duplication keeps every
+chipper a block came through - S&R and Coastland's chipper share a fallback
+pool, and merging the two copies kept only one link.
+
+**And `harp` commands that look for an unshelved month no longer crash** on a
+missing import.
+
+## 0.42 — not released
+
+A circuit breaker for tenure register outages, built and then withdrawn. The
+number is left unused so the history reads straight.
+
+## 0.41.2 — April and July were never short
+
+The two months delivered as CSV mix two forms of date in one column -
+`4/1/2026` and `4/2/2026 1:35:00 PM`. Parsed as a column, pandas settles on
+the first row's form and turns every row in the other into a blank date, and
+a load with no date is skipped. April lost 1,700 of its 2,531 loads and July
+900 of 2,539.
+
+That was read as a partial export and the client was asked for the proper
+files. The files were complete. Each date is now read on its own, and every
+month reads in full: 79,000 to 86,000 BDT and 41 to 45 sources, all alike.
+
+## 0.41.x — barges, and about a quarter of the fibre
+
+**Barge deliveries record their tonnage as VU, with the BDT column blank.**
+HARP read BDT and nothing else, so every barge counted as nothing: 136,076
+BDT from January to July, 24% of the client's fibre. (First given as about
+160,000 BDT and thirty per cent, using per-species densities, before the
+client's single factor was confirmed.) Month tonnages and supply splits were
+short by that much, the suppliers who deliver only by barge ranked at zero
+when candidates were named, and none of their fibre could reach a lot.
+
+VU is volumetric - one VU is 2.039 cubic metres of chips, the client's
+figure, and the record agrees at 0.490 VU per cubic metre for every species.
+A barge's BDT is now taken through the client's own chain: VU to cubic
+metres, cubic metres to bone-dry units at 3.375, units to tonnes at 1.0886 -
+0.658 BDT per VU, one figure for every species as the client applies it.
+Each such load is marked `derived`. A load with neither BDT nor VU stays in
+the month at no mass.
+
+January went from 64,383 to 82,260 BDT.
+
+**S&R's barges are the client's own logs, chipped** - 0.41.1. The register
+classes them as yard receipts, which is right, but S&R was not on the toll
+chipper list, so they fell to "own yard" and were left unresolved: 11,600 BDT
+in January. S&R is now a toll chipper.
+
+The register routes no log marks to S&R, so a toll chipper with nothing
+routed to it takes as its pool the log purchases routed to no other chipper.
+Looser than a real routing, but real registered ground rather than none, and
+a pool is already P2a. Coastland's custom chipping picks up the same fallback
+for the same reason. A supplier's name sitting in the identifier column -
+INTERFOR, TIMBERSALE - is never taken as a mark: a BC timber mark is at most
+six characters.
+
+That pool is thin - four marks in January for 11,600 BDT. Which logs went to
+S&R is the question that would tighten it.
+
+## 0.40.x — one species taxonomy, and the walkback matching by species
+
+**The lot walkback had never matched by species.** It read each delivery for
+three pulp-group columns - DFIR, HEMBAL, RCEDAR - and the delivery records
+have none of them. They carry one scale code per load. Every load was
+therefore unsplit, and an unsplit load counts against every species at once:
+lots were satisfied on total mass, with species doing nothing. Each load's
+code now goes through a crosswalk to its pulp group. A 96% cedar lot now
+reaches back through a hundred and twenty loads to find enough cedar, where
+it used to stop at the first mass that covered it.
+
+**One crosswalk for the whole chain.** Species was written four ways - pulp
+groups on the lot list, scale codes on deliveries and log returns, common
+names and genera in the library. `harp/reference/species_groups.csv` maps
+each to the mill's three piles, by scale code first, then genus, then a word
+in the name, then the fir pile, where the mill puts the mix. The true firs
+are Abies, which is balsam, and go to HEMBAL; Douglas-fir does not.
+
+**Botany and piles are kept apart.** What a tree is decides its HS code; which
+pile the mill puts it in decides its pulp group. Whitewood is declared as
+hemlock and walks back as fir.
+
+**Every library feature carries its pulp group split** - `harp_pulp_groups`
+and `harp_pulp_group_dominant` - so a lookback can hold a lot's split against
+the geometry directly.
+
+**Every feature a lot pulls is scored against the lot's species** - 0.40.1.
+`harp_lot_species_match` is the overlap of the two splits across the three
+pulp groups, a hundred for the same mix and nought for none of it, and the
+features in each lot's file come out best match first. It annotates rather
+than filters: most species comes from a raster that is right about
+eighty-six times in a hundred, and a harvest area is a mix, so dropping by
+species would throw away real origins.
+
+**A blank BDT no longer poisons the walkback.** It arrived as NaN, `NaN or 0`
+is still NaN, and it slipped past the check and turned every total it touched
+into NaN.
+
+The first fix for that dropped the load, which took eight real sources out
+of January - Delta Cedar, S&R and Cipa all deliver loads that are never
+weighed. 0.40.2 keeps an unweighed load as a delivery at zero mass: its
+source stays in the month, and the walkback passes over it because it has
+nothing to count.
+
+## 0.39.x — species from the scale, and logs dated by their arrival
+
+**Species scaled at the mill.** Every log in a scale return carries a species
+code, and the load export carries one per load. That is what arrived, where
+the national rasters are a model of what was standing - right about
+eighty-six times in a hundred. A mark's species is now taken from its logs,
+weighted by scaled volume, or by load count where a record has no volume,
+and used ahead of the raster for any feature under that mark.
+
+Scale codes are named only where their meaning is certain; an unknown code is
+kept out of the mix and reported rather than named by guesswork, since a
+wrong genus would put the wrong HS code on the declaration. `HB`
+(hemlock-balsam), `WH` (whitewood) and `PI` (pine) were confirmed in 0.39.1.
+The first two are groups, filed under hemlock as the larger part.
+
+**The raster no longer overwrites stated species.** The species stage read
+every feature the raster covered, so a producer's declared species survived
+only where the raster returned nothing. Anything stated by a producer or
+scaled at the mill is now left alone.
+
+**And each log is dated by its boom's arrival.** Every log row carries the date
+its boom was assembled in the water, and the reader matched that instead of
+the boom's arrival - one boom was created on 22 January and arrived on 4
+March, and its logs were filed under January. Each log now takes its date
+from its own boom, looked up by name.
+
+## 0.38.x — the register's own harvest dates
+
+The first month run with log delivery records produced 53 blocks at P1a - the
+first ever - and 52 of them had their harvest dates estimated from
+neighbours. That pushed the month to 18% estimated, over the threshold.
+
+**The register had the dates all along.** `DISTURBANCE_START_DATE` and
+`DISTURBANCE_END_DATE` were fetched with every block and stripped by the
+schema filter one step later. They are now carried through and used first:
+the register records that a block was cut, where a detection only observes
+that something changed.
+
+**And a registered block with no date anywhere is no longer estimated.** A log
+delivered in January was often cut well before the two-month window, which is
+why detection found nothing. Neighbour dates come from this month's
+detections and describe fresh harvest, so borrowing one gave an old block a
+confident wrong date. It is left undated now, and its basis says why.
+
+**Only detections lend their dates.** Estimation assumed every donor's date was
+a detection bracket and shifted it a month to recover the observation. A
+register or producer date is not bracketed, and can describe a harvest long
+before the window.
+
+A register start with no end is kept with the end left open rather than
+invented - a harvest still in progress, or one whose completion was never
+entered.
+
+## 0.37.x — a log file taken for a supplier register
+
+The combined monthly log files are headed `Timber Mark` and carry a `Supplier`
+column. The sorter matches column names exactly: it wanted `TIMBER_MARK`, did
+not find it, and fell through to the next thing the file resembled - the
+supplier register, whose signature is a `Supplier` column.
+
+So the log file replaced the real register for the whole run. No log marks
+were read, the register reported that nobody needed a search area, none were
+built, and the detection submission ballooned to 14 MB because nothing
+dissolved the tenure blocks into districts. The desktop window made it worse
+by auto-filling the file into the register field, since the sorter said that
+is what it was.
+
+The log signature now also matches `Timber Mark`, and a file with any timber
+mark column is ruled out as a register rather than relying on every spelling
+being caught first.
+
+## 0.37.x — a year of log purchases reads
+
+Nine months of log purchase records arrived: twenty-five scale returns, two
+load exports, and a master list of every timber mark bought in 2026.
+
+**Twenty-four of twenty-seven files read with no change at all.** The scale
+returns are one format despite nine different boom prefixes.
+
+**The load export needed two things.** It calls the mark `UNITID` - the same
+field the supply register uses for an identifier - and it carries a row of
+column labels under the header whose values would otherwise be read as a
+mark. Both are now handled.
+
+**It carries no volume**, which is correct rather than a failed read: it is a
+list of which marks arrived and when, which is the half that matters. The run
+says so rather than reporting a zero.
+
+**103 distinct marks across the year**, against fourteen in the supply
+register - so this is most of what was missing.
 
 ## 0.36.x — the version is stated once and checked
 
@@ -638,7 +1065,7 @@ makes the declaration.
 ## 0.12.x and earlier
 
 Catchments, the supplier alias table, the US routes, and the BC resolver ladder.
-See `docs/HPA1_Decisions_Log_v1_6.md` for the reasoning behind each, with dates
+See `docs/HPA1_Decisions_Log_v1_7.md` for the reasoning behind each, with dates
 and reversals.
 
 ---

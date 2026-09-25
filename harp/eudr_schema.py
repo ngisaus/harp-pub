@@ -219,9 +219,32 @@ def project_feature(feature: dict) -> tuple[dict, list]:
 
     # A producer's own file states the country. Believe it over anything we
     # would derive - they know where they cut.
+    # Where a plot is, is a fact about the plot - not about the company that
+    # sold it. The supplier's registered jurisdiction says where to look; once
+    # the ground has been found, the ground itself answers.
+    #
+    # Taking the supplier's word put 38 of January's plots in Canada when they
+    # were a median of 54 kilometres inside Washington - Alta Forest Products
+    # mills at Morton, WA and is registered as "BRITISH COLUMBIA", so its
+    # search area's detections were declared CA. Weyerhaeuser, registered as
+    # "BRITISH COLUMBIA, WASHINGTON", got no country at all.
+    #
+    # A producer's own file still wins: they know where they cut, and their
+    # areas are declared, not found.
+    # "Stated" means the producer's own file said so - not that the field
+    # already holds something. Reading any existing value as stated makes the
+    # step do nothing on a second pass over a month it has already written.
+    declared = (props.get("harp_geometry_kind") == "producer_declared"
+                or props.get("harp_declared_by_supplier") in (True, "True",
+                                                              "true"))
     stated = str(props.get("ProducerCountry") or "").strip().upper()
-    country = stated if len(stated) == 2 else country_of(
-        props.get("harp_jurisdiction"))
+    country = stated if (declared and len(stated) == 2) else ""
+    if not country and feature.get("geometry"):
+        from .sources.producer_geodata import _jurisdiction
+        country = country_of(_jurisdiction(feature["geometry"]))
+    if not country:
+        # No geometry to ask - a record with an area and no shape.
+        country = country_of(props.get("harp_jurisdiction"))
     if country:
         out["ProducerCountry"] = country
     else:
@@ -314,6 +337,32 @@ def add(features: list[dict], month: str = "",
             missing[g] += 1
         if str((f.get("geometry") or {}).get("type", "")).endswith("Point"):
             points += 1
+
+    # ProductionPlace must be unique across a submission - a value naming
+    # fifteen different plots identifies none of them. A timber mark names a
+    # harvest, and one harvest can hold several cut blocks, so the mark alone
+    # repeated: January had 28 marks shared by 145 features, one of them used
+    # fifteen times. Repeats are numbered in the order they appear; a value
+    # used once is left exactly as it is, so the common case still reads as
+    # the bare mark.
+    #
+    # The suffix is "-0001" rather than "_001" deliberately: eudr_clean strips
+    # a trailing underscore-number before numbering exploded parts, and would
+    # undo this one.
+    seen = Counter(str((f["properties"].get("ProductionPlace") or "")).strip()
+                   for f in out)
+    repeated = {k for k, n in seen.items() if k and n > 1}
+    if repeated:
+        used = Counter()
+        for f in out:
+            place = str(f["properties"].get("ProductionPlace") or "").strip()
+            if place in repeated:
+                used[place] += 1
+                f["properties"]["ProductionPlace"] = "{}-{:04d}".format(
+                    place, used[place])
+        log("  {:,} feature(s) across {} repeated ProductionPlace value(s) "
+            "numbered to keep them unique".format(
+                sum(seen[k] for k in repeated), len(repeated)))
 
     total = len(out)
     log("{:,} feature(s) given their EUDR fields".format(total))

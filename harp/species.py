@@ -614,8 +614,18 @@ def apply(features: list[dict], cfg, log=print) -> tuple:
         log("  The month keeps its geometry and goes on without species.")
         return features, {"enabled": True, "why": first[:160]}
 
-    ca, us, skipped = [], [], 0
+    ca, us, skipped, kept = [], [], 0, 0
     for i, f in enumerate(features):
+        basis = str((f.get("properties") or {}).get("harp_species_basis")
+                    or "")
+        if basis.startswith(("stated", "scaled")):
+            # What the producer declared, or what the mill scaled - both are a
+            # record of what was there, where the raster is a model of it.
+            # These used to be overwritten wherever the raster had a pixel,
+            # so a producer's stated species survived only where the raster
+            # returned nothing.
+            kept += 1
+            continue
         if (f.get("geometry") or {}).get("type") not in (
                 "Polygon", "MultiPolygon", "Point", "MultiPoint"):
             f["properties"]["harp_species_basis"] = "no usable geometry"
@@ -625,6 +635,9 @@ def apply(features: list[dict], cfg, log=print) -> tuple:
     log("{:,} in Canada, {:,} in the United States{}".format(
         len(ca), len(us),
         ", {} with no usable geometry".format(skipped) if skipped else ""))
+    if kept:
+        log("  {:,} already carry species stated by the producer or scaled at "
+            "the mill, and are not re-read from the raster".format(kept))
 
     results = {}
 

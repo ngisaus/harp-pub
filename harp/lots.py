@@ -63,9 +63,15 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
-# The species columns, shared by the lot list and the delivery record. They
-# match exactly, which is the one thing about these two files that was not a
-# fight.
+# The pulp groups a production lot is measured in.
+#
+# This used to say the delivery record carried the same three columns, "which
+# is the one thing about these two files that was not a fight". It does not.
+# A delivery carries one scale code per load - FI, HE, CE, SPF - and reading
+# for three columns that were never there left every load unsplit. An unsplit
+# load counts against every species at once, so the walkback matched on total
+# mass and species did nothing. Each load's code now goes through the pulp
+# group crosswalk; see pulp_groups.py.
 SPECIES = ("DFIR", "HEMBAL", "RCEDAR")
 
 DEFAULT_FACTORS = {
@@ -73,7 +79,13 @@ DEFAULT_FACTORS = {
     # over half again as much volume as fir for the same tonne of pulp.
     "chip_m3_per_adt": {"DFIR": 5.00, "HEMBAL": 5.50, "RCEDAR": 7.75},
     # See the note above. Recorded by the client as BDU/m3; used as m3/BDU.
+    # One figure for every species, as the client applies it.
     "chip_m3_per_bdu": 3.375,
+    # Cubic metres of chips per VU - the volumetric unit barge deliveries are
+    # recorded in, with the BDT column left blank. The client's figure, and
+    # it matches the record: VU runs at 0.490 per cubic metre of chips for
+    # every species.
+    "chip_m3_per_vu": 2.039,
     # A bone dry unit is 2,400 lb.
     "tonnes_per_bdu": 1.0886,
     # The walkback covers twice the lot's requirement.
@@ -133,9 +145,15 @@ class Walk:
 
     @property
     def days_back(self) -> float:
+        """How far back from the lot's finish the walk reached.
+
+        Measured from the finish, where the walk starts. It was measured from
+        the start, left over from when the walk began there, and came out
+        negative whenever the walk stopped inside the production window.
+        """
         if not self.reached:
             return 0.0
-        return (self.lot.earliest - self.reached).total_seconds() / 86400
+        return (self.lot.latest - self.reached).total_seconds() / 86400
 
 
 # ─────────────────────────────── reading ───────────────────────────────────
@@ -226,7 +244,7 @@ def intake_months(root: str) -> list[tuple]:
 
 
 def read_intake(root: str, until: str = "", submission: str = "",
-                log=print) -> list[dict]:
+                log=print, f: dict | None = None) -> list[dict]:
     """Every delivery in the intake library, newest month first.
 
     A lot is satisfied by walking back from when it finished until the mass
@@ -250,7 +268,7 @@ def read_intake(root: str, until: str = "", submission: str = "",
                  if _is_delivery(f)]
         for path in found:
             try:
-                got = read_deliveries(path, log=lambda *_a: None)
+                got = read_deliveries(path, log=lambda *_a: None, f=f)
             except Exception as exc:
                 log("  {}: {}".format(os.path.basename(path),
                                       str(exc).splitlines()[0][:80]))
@@ -278,7 +296,35 @@ def _is_delivery(name: str) -> bool:
     return "delivery" in low and "log" not in low
 
 
-def read_deliveries(path: str, log=print) -> list[dict]:
+def _dates(col):
+    """A column of dates, each row read on its own terms.
+
+    The CSV exports mix two forms in one column - "4/1/2026" and
+    "4/2/2026 1:35:00 PM". Parsed as a column, pandas settles on the first
+    row's form and turns every row in the other into a blank date, and a
+    load with no date is skipped: April lost 1,700 of its 2,531 loads that
+    way, and July 900, which looked for all the world like a short export.
+    """
+    import pandas as pd
+    try:
+        return pd.to_datetime(col, errors="coerce", format="mixed")
+    except (TypeError, ValueError):
+        # Older pandas has no "mixed". One value at a time does the same.
+        return col.map(lambda v: pd.to_datetime(v, errors="coerce"))
+
+
+def bdt_per_vu(f: dict | None = None) -> float:
+    """Bone-dry tonnes in one VU, through the client's own factors.
+
+    VU to cubic metres, cubic metres to bone-dry units, units to tonnes.
+    """
+    f = f or DEFAULT_FACTORS
+    return (float(f["chip_m3_per_vu"]) / float(f["chip_m3_per_bdu"])
+            * float(f["tonnes_per_bdu"]))
+
+
+def read_deliveries(path: str, log=print, groups: dict | None = None,
+                    f: dict | None = None) -> list[dict]:
     """The load delivery record. Mass is bone-dry tonnes.
 
     One row per load, with a date, a supplier, a source, and the measured
@@ -306,7 +352,7 @@ def read_deliveries(path: str, log=print) -> list[dict]:
 
     # A workbook gives real timestamps; a CSV gives strings. The walkback
     # compares dates, so they have to be dates either way.
-    d[date_col] = pd.to_datetime(d[date_col], errors="coerce")
+    d[date_col] = _dates(d[date_col])
 
     rows = []
     for _, r in d.iterrows():
@@ -317,7 +363,33 @@ def read_deliveries(path: str, log=print) -> list[dict]:
             bdt = float(r.get("BDT") or 0)
         except (TypeError, ValueError):
             bdt = 0.0
-        if bdt <= 0 or when is None:
+        # A blank BDT is a load that arrived and was never weighed - Delta
+        # Cedar, S&R and Cipa all have them, with nothing in cubic metres or
+        # net weight either. The source still delivered, so the load stays:
+        # dropping it took eight real sources out of a month. It carries no
+        # mass, so it is kept at zero and the walkback passes over it.
+        #
+        # It has to be caught explicitly. A blank arrives as NaN, `NaN or 0`
+        # is still NaN, and NaN passes a `<= 0` test - which is how it once
+        # turned every total it was added to into NaN.
+        unweighed = bdt != bdt
+        derived = False
+        if unweighed:
+            # A barge. Its tonnage is recorded as VU, a volumetric unit, with
+            # the BDT column blank - about thirty per cent of the client's
+            # fibre from January to July, which was counted as nothing. It is
+            # converted through the client's own factors and marked as
+            # derived rather than weighed.
+            try:
+                vu = float(r.get("VU") or 0)
+            except (TypeError, ValueError):
+                vu = 0.0
+            if vu == vu and vu > 0:
+                bdt = vu * bdt_per_vu(f)
+                derived, unweighed = True, False
+            else:
+                bdt = 0.0
+        if when is None or (bdt <= 0 and not unweighed):
             continue
         shares, total = {}, 0.0
         for s in SPECIES:
@@ -327,6 +399,18 @@ def read_deliveries(path: str, log=print) -> list[dict]:
                 v = 0.0
             shares[s] = v
             total += v
+        if total <= 0:
+            # The delivery records as they actually arrive: one scale code
+            # for the whole load. The load is wholly that pulp group.
+            code = str(r.get("SPECIESID") or "").strip()
+            if code and code.upper() != "NAN":
+                if groups is None:
+                    from . import pulp_groups
+                    groups = pulp_groups.load()
+                from . import pulp_groups as _pg
+                shares = {g: (1.0 if g == _pg.of_code(code, groups) else 0.0)
+                          for g in SPECIES}
+                total = 1.0
         if total > 0:
             shares = {k: v / total for k, v in shares.items()}
         else:
@@ -342,6 +426,8 @@ def read_deliveries(path: str, log=print) -> list[dict]:
             "source": str(r.get("SOURCEID") or "").strip(),
             "species": shares,
             "unsplit": not shares,
+            "unweighed": unweighed,
+            "derived": derived,
         })
 
     rows.sort(key=lambda x: x["when"])
@@ -354,6 +440,15 @@ def read_deliveries(path: str, log=print) -> list[dict]:
     if unsplit:
         log("  {:,} load(s) carry no species split and can only be counted "
             "against the total".format(unsplit))
+    derived = [r for r in rows if r.get("derived")]
+    if derived:
+        log("  {:,} load(s) recorded in VU rather than BDT - barges - "
+            "converted at {:.3f} BDT per VU: {:,.0f} BDT".format(
+                len(derived), bdt_per_vu(f), sum(r["bdt"] for r in derived)))
+    unweighed = sum(1 for r in rows if r.get("unweighed"))
+    if unweighed:
+        log("  {:,} load(s) with neither BDT nor VU - their sources stay in "
+            "the month, with no mass to count".format(unweighed))
     return rows
 
 
@@ -404,6 +499,10 @@ def walk(lot: Lot, deliveries: list[dict], f: dict, log=None) -> Walk:
     before = sorted((d for d in deliveries if d["when"] <= lot.latest),
                     key=lambda d: d["when"], reverse=True)
     for d in before:                    # newest first
+        if d["bdt"] <= 0:
+            # An unweighed load: its source delivered, but there is no mass
+            # to count toward a lot.
+            continue
         outstanding = [s for s in SPECIES if got[s] < need[s] - 1e-9]
         if not outstanding:
             break
@@ -500,3 +599,230 @@ def describe(w: Walk, f: dict, log=print) -> None:
             name = next((d["supplier_name"] for d in w.deliveries
                          if d["supplier"] == code and d["supplier_name"]), "")
             log("    {:<12}{:>10,.0f} BDT   {}".format(code, bdt, name[:40]))
+
+
+# ─────────────────── from a walk to its lot package ─────────────────────────
+#
+# One copy of this, used by both `harp lot` and the desktop window. They had
+# a copy each, and the window's fell behind: it matched plots by the named
+# supplier only and read a single delivery file, so it missed candidates,
+# toll chippers' blocks and log-arrival plots, and called large lots short.
+
+def months_before(month: str, n: int) -> str:
+    """YYYY-MM, n months earlier."""
+    y, m = (int(x) for x in str(month)[:7].split("-"))
+    m -= n
+    while m < 1:
+        m += 12
+        y -= 1
+    return "{:04d}-{:02d}".format(y, m)
+
+
+def lot_reaches(props: dict, lot_suppliers: dict, lot_sources: dict,
+                back: bool = False) -> list:
+    """Which of a lot's suppliers reach this plot - empty if none do.
+
+    `lot_suppliers` is the lot's delivery suppliers, upper-cased;
+    `lot_sources` its delivery sources. `back` is a month before the ones the
+    walk touched, where only log-arrival and declared plots are read.
+    """
+    import json
+    if back and props.get("harp_tier") not in ("P1a", "P1d"):
+        return []
+    raw = props.get("harp_delivery_suppliers")
+    if raw:
+        # The chip deliveries this plot can have entered through. It matches
+        # if any fed this lot - which reaches a toll chipper's pool blocks and
+        # log-arrival blocks, and a small mill sharing a district with a
+        # bigger one.
+        try:
+            links = {str(x).strip().upper() for x in json.loads(raw)}
+        except (TypeError, ValueError):
+            links = set()
+        return sorted(links & set(lot_suppliers))
+    if back:
+        return []
+    # A month built before plots carried their links. By source first, then
+    # supplier, as before.
+    sup = str(props.get("harp_supplier_code") or props.get("harp_supplier")
+              or "").strip().upper()
+    sid = str(props.get("harp_source_id") or "").strip()
+    if sid and lot_sources:
+        return [sup] if sid in lot_sources else []
+    return [sup] if sup in lot_suppliers else []
+
+
+def species_match(lot, props: dict) -> dict:
+    """How closely a feature's species mix matches a lot's, as two fields.
+
+    The overlap of the two splits across the mill's three pulp groups - the
+    sum, group by group, of the smaller of the two shares. A hundred is the
+    same mix; nought is none of what the lot was made of.
+
+    Annotation, not a filter. A feature is pulled because it could have fed
+    the lot; this says how well its species agree, so the result can be read
+    and ranked without anything being thrown away.
+    """
+    import json
+    lot_mix = {s: round(float(lot.species.get(s, 0) or 0) * 100.0, 1)
+               for s in SPECIES}
+    out = {"harp_lot_species": "; ".join(
+        "{} {:.0f}%".format(s, v) for s, v in lot_mix.items() if v > 0)}
+    try:
+        feature_mix = json.loads(props.get("harp_pulp_groups") or "{}")
+    except (TypeError, ValueError):
+        feature_mix = {}
+    if not feature_mix:
+        # A month built before pulp groups were added. Left blank rather than
+        # scored as nought, which would read as no match at all.
+        out["harp_lot_species_match"] = None
+        return out
+    out["harp_lot_species_match"] = round(sum(
+        min(lot_mix.get(s, 0.0), float(feature_mix.get(s, 0) or 0))
+        for s in SPECIES), 1)
+    return out
+
+
+def deliveries_for(lots: list, cfg, path: str = "", submission: str = "",
+                   log=print) -> list:
+    """The deliveries a set of lots walks back through.
+
+    One named file where one is given. Otherwise the intake library, as many
+    months back as the walks need, up to the latest month a lot finished in.
+    Returns [] with a message when neither is available.
+    """
+    f = factors(cfg)
+    if path:
+        return read_deliveries(path, log=log, f=f)
+    root = str(getattr(getattr(cfg, "paths", None), "intake", "") or "")
+    if not root or not os.path.isdir(root):
+        log("no delivery record given and no intake library at {}".format(
+            root or "(unset)"))
+        log("  set paths.intake in the config, or name a delivery record")
+        return []
+    until = max((l.latest.strftime("%Y-%m") for l in lots), default="")
+    return read_intake(root, until=until, submission=submission, log=log,
+                       f=f)
+
+
+def pull_geometry(walks: list, cfg, root: str = "", log=print) -> dict:
+    """Every plot each covered lot could have been made from, written as one
+    package per lot.
+
+    Returns {"written": [paths], "missing": [messages], "ok": bool}. A lot
+    the deliveries could not cover gets nothing: a partial answer that looks
+    complete is worse than none.
+    """
+    from . import io, library as library_stage, run as run_stage
+    opts = library_stage.settings(cfg)
+    root = root or opts["path"]
+    out = {"written": [], "missing": [], "ok": False}
+    wanted = sorted({m for w in walks for m in w.months})
+    if not wanted:
+        log("")
+        log("no months to pull geometry from")
+        return out
+    # Log-arrival blocks and producer-declared areas sit only in the month
+    # their logs arrived, but those logs are chipped and delivered as chips
+    # afterwards. A lot reaching a chipper's deliveries in one month can hold
+    # logs that arrived one or two months before, so for those plots the
+    # walkback reads back as far as the detection window does. Detected
+    # harvest is windowed already and is not read twice.
+    lag = int(((getattr(cfg, "sources", None) or {}).get("detection")
+               or {}).get("lag_months", run_stage.LAG_MONTHS))
+    earlier = sorted({months_before(m, n) for m in wanted
+                      for n in range(1, lag + 1)} - set(wanted))
+
+    log("")
+    log("pulling geometry for {} month(s): {}".format(len(wanted),
+                                                       ", ".join(wanted)))
+    shelf = {}
+    for m in wanted:
+        try:
+            shelf[m] = library_stage.read_month(
+                root, m, opts.get("quarantine", ""), log=log)
+        except FileNotFoundError as exc:
+            out["missing"].append(str(exc))
+    for m in earlier:
+        try:
+            shelf[m] = library_stage.read_month(
+                root, m, opts.get("quarantine", ""), log=lambda *_a: None)
+        except FileNotFoundError:
+            # Only where log-arrival plots might be. Their absence narrows
+            # the answer; it does not stop it.
+            log("  {} is not on the shelf - log-arrival plots from that "
+                "month cannot be reached".format(m))
+    if out["missing"]:
+        log("")
+        for msg in out["missing"]:
+            log("  " + msg)
+        log("")
+        log("A lot cannot be declared from months that are not on the shelf.")
+        log("  harp library                      to see what is there")
+        log("  harp library build --month YYYY-MM   to prepare one")
+        return out
+
+    for w in walks:
+        if not w.satisfied:
+            continue
+        feats = []
+        lot_suppliers = {str(k).strip().upper(): v
+                         for k, v in w.suppliers.items()}
+        reach = sorted(set(w.months) | {months_before(m, n) for m in w.months
+                                        for n in range(1, lag + 1)})
+        for m in reach:
+            back = m not in w.months
+            for ft in shelf.get(m, []):
+                props = ft.get("properties") or {}
+                via = lot_reaches(props, lot_suppliers, w.sources, back)
+                if not via:
+                    continue
+                feats.append({"type": "Feature",
+                              "geometry": ft.get("geometry"),
+                              "properties": {
+                                  **props,
+                                  "harp_lot": w.lot.lot_id,
+                                  "harp_lot_month": m,
+                                  # Which of the lot's suppliers this plot
+                                  # was reached through.
+                                  "harp_lot_via": "; ".join(via),
+                                  "harp_supplier_bdt": round(sum(
+                                      lot_suppliers.get(str(v).upper(), 0)
+                                      for v in via), 1),
+                                  **species_match(w.lot, props)}})
+        # Best match first. Nothing is dropped for its species - most of it
+        # comes from a raster that is right about eighty-six times in a
+        # hundred, and a harvest area is a mix rather than one species - but
+        # the areas whose mix is closest to the lot's lead the file.
+        feats.sort(key=lambda g: -(g["properties"].get(
+            "harp_lot_species_match") or -1))
+        if not feats:
+            log("  {}: no geometry for any of its suppliers".format(
+                w.lot.lot_id))
+            continue
+        path = io.write_json(
+            "{}/lot-{}.geojson".format(cfg.paths.outbox, w.lot.lot_id),
+            {"type": "FeatureCollection",
+             "name": "harp_lot_{}".format(w.lot.lot_id),
+             "metadata": {
+                 "lot": w.lot.lot_id, "customer": w.lot.customer,
+                 "produced": [str(w.lot.earliest), str(w.lot.latest)],
+                 "pulp_adt": round(w.lot.adt, 1),
+                 "walked_back_to": str(w.reached),
+                 "months": sorted(w.months),
+                 "suppliers": len(w.suppliers),
+                 "loads": len(w.deliveries),
+                 "features": len(feats),
+                 "note": ("every harvest area that could have entered through "
+                          "a delivery in this lot's walkback window. The chips "
+                          "were mixed before use, so which of these fed this "
+                          "lot cannot be narrowed further.")},
+             "features": feats})
+        out["written"].append(path)
+        log("  {:<12}{:>7,} feature(s)  {} supplier(s)".format(
+            w.lot.lot_id, len(feats), len(w.suppliers)))
+    log("")
+    log("{} lot package(s) written to {}".format(len(out["written"]),
+                                                   cfg.paths.outbox))
+    out["ok"] = True
+    return out

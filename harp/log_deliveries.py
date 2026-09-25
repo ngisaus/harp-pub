@@ -49,16 +49,63 @@ from collections import defaultdict
 # specific first - "net volume" should win over "volume" where both appear.
 COLUMNS = {
     "mark": ("timber mark", "timbermark", "timber_mark", "mark",
-             "harvest mark", "scale mark"),
+             "harvest mark", "scale mark",
+             # The client's own load export calls it this. It is the same
+             # field their supply register uses for an identifier, which is
+             # why it reads as a unit rather than a mark.
+             "unitid", "unit id", "unit"),
+    # Deliberately not "boom create date". Every log row in a scale return
+    # carries the date its boom was assembled in the water, and matching it
+    # dated each log by that instead of by the boom's arrival - one boom was
+    # created on 22 January and arrived on 4 March, and was filed under
+    # January. A log's date comes from its boom's arrival; see _boom_dates.
     "date": ("arrival date", "arrival_date", "date in", "date_in",
              "received", "receipt date", "delivery date", "scale date",
-             "boom create date", "date"),
+             "date"),
     "volume": ("metric net", "metric_net", "net volume", "net m3", "volume",
                "m3", "cubic metres", "net"),
     "supplier": ("supplier", "owner name", "owner_name", "vendor",
                  "seller", "supp"),
     "destination": ("destination", "allocation_destinationid", "consignee",
                     "delivered to", "chipper"),
+    # One species code per log in a scale return or a load export; a stated
+    # mix such as "HE 60%; CE 28%" in a file somebody has combined.
+    "species": ("speciesid", "species id", "species"),
+    "boom": ("boom_name", "boom name"),
+    # Where the logs arrived: a sort yard, which says which chipper they
+    # went to. On a scale return this is on the boom's header row.
+    "location": ("current_locationid", "location", "scaleid", "storageid"),
+}
+
+# The scale codes the client's mill uses, to common name, genus and species.
+#
+# These are what was measured at the scale - every log of it - which is a
+# better answer than the national rasters give. A raster is a model of what
+# was standing, right about eighty-six times in a hundred; this is what
+# arrived.
+#
+# Only codes whose meaning is certain are named. An unrecognised code is kept
+# and reported rather than guessed at, because a wrong genus would put the
+# wrong HS code on the declaration.
+SCALE_SPECIES = {
+    "FI": ("Douglas-fir", "Pseudotsuga", "menziesii"),
+    "HE": ("Western hemlock", "Tsuga", "heterophylla"),
+    "CE": ("Western redcedar", "Thuja", "plicata"),
+    "CY": ("Yellow-cedar", "Callitropsis", "nootkatensis"),
+    "BA": ("Amabilis fir", "Abies", "amabilis"),
+    "SP": ("Spruce", "Picea", ""),
+    "LO": ("Lodgepole pine", "Pinus", "contorta"),
+    "AL": ("Red alder", "Alnus", "rubra"),
+    # Groups rather than single species, so the species is left blank. On the
+    # coast both are hemlock with some amabilis fir, traded together because
+    # the two are hard to tell apart; hemlock's genus and HS code are used
+    # because it is the larger part. HB matches the HEMBAL in the client's own
+    # lot lists. WH, whitewood, confirmed by Michael.
+    "HB": ("Hemlock-balsam", "Tsuga", ""),
+    "WH": ("Whitewood", "Tsuga", ""),
+    # Any pine is Pinus, which carries the same HS code whichever pine it is,
+    # so the genus is safe even where the species is not known.
+    "PI": ("Pine", "Pinus", ""),
 }
 
 # A section-based file names its record type in the first column, and the
@@ -152,7 +199,13 @@ def _rows(path: str):
         d = pd.read_excel(path, header=0)
         header = [str(c) for c in d.columns]
         for _i, r in d.iterrows():
-            yield header, [r[c] for c in d.columns]
+            row = [r[c] for c in d.columns]
+            # Some exports carry a row of column labels under the header -
+            # "Date In", "Unit ID". It is not data and its values would be
+            # read as a mark.
+            if str(row[0]).strip().lower() in ("date in", "date_in", "date"):
+                continue
+            yield header, row
         return
 
     with open(path, encoding="utf-8-sig", newline="") as fh:
@@ -189,19 +242,40 @@ def read(paths, month: str = "", log=print) -> tuple:
 
     found = defaultdict(lambda: {"volume": 0.0, "rows": 0, "first": "",
                                  "last": "", "supplier": "",
-                                 "destination": "", "files": set()})
+                                 "destination": "", "files": set(),
+                                 # per species code: scaled volume, log count,
+                                 # and a share stated in a combined file
+                                 "sp_vol": defaultdict(float),
+                                 "sp_n": defaultdict(int),
+                                 "sp_stated": {},
+                                 "locations": set()})
     read_files, outside = 0, 0
 
     for path in paths:
         seen_here = 0
-        # A sectioned file carries the date on its header row and the marks
-        # on its detail rows, so the date has to be remembered across them.
-        current_date = ""
-        for header, row in _rows(path):
+        rows_here = list(_rows(path))
+        # In a scale return the arrival date is on the boom's header row and
+        # the marks are on the log rows, linked by the boom's name. Each log
+        # is dated by its own boom - looked up by name, not carried from the
+        # last header read, so a file with several booms arriving on
+        # different days files each log where it belongs.
+        arrivals_by_boom = _boom_dates(rows_here)
+        yards_by_boom = _boom_locations(rows_here)
+        current_date, current_loc = "", ""
+        for header, row in rows_here:
+            first = str(header[0]).strip().upper() if header else ""
+            if first == "BOOM_HEADER":
+                continue
+            if first == "LOGS":
+                ib = _column(header, "boom")
+                boom = (str(row[ib]).strip()
+                        if ib is not None and ib < len(row) else "")
+                current_date = arrivals_by_boom.get(boom, "")
+                current_loc = yards_by_boom.get(boom, "")
             im = _column(header, "mark")
             idate = _column(header, "date")
 
-            if idate is not None and idate < len(row):
+            if first != "LOGS" and idate is not None and idate < len(row):
                 d = _iso(row[idate])
                 if d:
                     current_date = d
@@ -227,6 +301,32 @@ def read(paths, month: str = "", log=print) -> tuple:
                     e["volume"] += v if v == v else 0.0
                 except (TypeError, ValueError):
                     pass
+            isp = _column(header, "species")
+            if isp is not None and isp < len(row):
+                raw_sp = str(row[isp] or "").strip()
+                if "%" in raw_sp:
+                    # A stated mix, from a file somebody has already combined.
+                    for code, pct in _parse_mix(raw_sp).items():
+                        e["sp_stated"][code] = pct
+                elif raw_sp and raw_sp.upper() not in ("NAN", "SPECIES ID"):
+                    code = raw_sp.upper()
+                    try:
+                        v = float(str(row[iv]).replace(",", "") or 0) \
+                            if iv is not None and iv < len(row) else 0.0
+                    except (TypeError, ValueError):
+                        v = 0.0
+                    e["sp_vol"][code] += v if v == v else 0.0
+                    e["sp_n"][code] += 1
+            if first == "LOGS":
+                if current_loc:
+                    e["locations"].add(current_loc)
+            else:
+                iloc = _column(header, "location")
+                if iloc is not None and iloc < len(row):
+                    for loc in str(row[iloc] or "").split(";"):
+                        loc = loc.strip().upper()
+                        if loc and loc not in ("NAN", "LOCATION", "SCALE ID"):
+                            e["locations"].add(loc)
             for key in ("supplier", "destination"):
                 ic = _column(header, key)
                 if ic is not None and ic < len(row) and not e[key]:
@@ -246,6 +346,7 @@ def read(paths, month: str = "", log=print) -> tuple:
 
     arrivals = []
     for mark, e in found.items():
+        mix, basis = _species_shares(e)
         arrivals.append({
             "identifier": mark,
             "volume_m3": round(e["volume"], 3),
@@ -255,6 +356,9 @@ def read(paths, month: str = "", log=print) -> tuple:
             "supplier": e["supplier"],
             "destination": e["destination"],
             "source_file": "; ".join(sorted(e["files"])),
+            "species": mix,
+            "species_basis": basis,
+            "location": "; ".join(sorted(e["locations"])),
         })
     arrivals.sort(key=lambda a: -a["volume_m3"])
 
@@ -264,6 +368,12 @@ def read(paths, month: str = "", log=print) -> tuple:
             read_files, len(arrivals),
             " in {}".format(month) if month else ""))
         total = sum(a["volume_m3"] for a in arrivals)
+        if not total:
+            # One export is a load list with no volume column at all. Which
+            # marks arrived is the useful half and it is all we need; saying
+            # nothing here would leave a zero looking like a failed read.
+            log("  no volume in this record - it lists which marks arrived "
+                "and when, which is what is used.")
         if total:
             log("  {:,.0f} m3 of log. Not added to the month's tonnage - "
                 "these are chipped elsewhere and arrive again as chips."
@@ -281,6 +391,104 @@ def read(paths, month: str = "", log=print) -> tuple:
                       "volume_m3": round(sum(a["volume_m3"]
                                              for a in arrivals), 3),
                       "outside_month": outside}
+
+
+def _boom_dates(rows) -> dict:
+    """Each boom's arrival date, from its header row in a scale return.
+
+    The boom's arrival, not its creation. A boom is assembled in the water
+    and can sit there for weeks before it is towed in; the logs belong to the
+    month they arrived. Where a header has no arrival date the creation date
+    is the only thing there is, and is used.
+    """
+    out = {}
+    for header, row in rows:
+        if not header or str(header[0]).strip().upper() != "BOOM_HEADER":
+            continue
+        d = dict(zip(header, row))
+        name = str(d.get("BOOM_NAME") or "").strip()
+        when = _iso(d.get("Arrival_Date")) or _iso(d.get("BOOM_CREATE_DATE"))
+        if name and when:
+            out[name] = when
+    return out
+
+
+def _boom_locations(rows) -> dict:
+    """Each boom's location, from its header row in a scale return."""
+    out = {}
+    for header, row in rows:
+        if not header or str(header[0]).strip().upper() != "BOOM_HEADER":
+            continue
+        d = dict(zip(header, row))
+        name = str(d.get("BOOM_NAME") or "").strip()
+        loc = str(d.get("CURRENT_LOCATIONID") or d.get("STORAGEID")
+                  or "").strip().upper()
+        if name and loc:
+            out[name] = loc
+    return out
+
+
+def _parse_mix(text: str) -> dict:
+    """"HE 60%; CE 28.5%" to {"HE": 60.0, "CE": 28.5}."""
+    out = {}
+    for part in re.split(r"[;,]", text):
+        m = re.match(r"^\s*([A-Za-z]{1,4})\s+([0-9.]+)\s*%", part)
+        if m:
+            try:
+                out[m.group(1).upper()] = float(m.group(2))
+            except ValueError:
+                pass
+    return out
+
+
+def _species_shares(e: dict) -> tuple:
+    """A mark's species as shares of 100, and what they rest on.
+
+    Scaled volume first, since a few large logs outweigh many small ones.
+    Where a record carries no volume - the load export does not - the count
+    of loads per species is the best measure there is. A mix stated in a
+    combined file is used as given.
+    """
+    if sum(e["sp_vol"].values()) > 0:
+        src, basis = e["sp_vol"], "volume"
+    elif sum(e["sp_n"].values()) > 0:
+        src, basis = e["sp_n"], "load count"
+    elif e["sp_stated"]:
+        return dict(e["sp_stated"]), "as stated in a combined file"
+    else:
+        return {}, ""
+    total = float(sum(src.values()))
+    return ({k: round(v / total * 100.0, 1) for k, v in src.items()
+             if v > 0}, basis)
+
+
+def species_mix(shares: dict) -> tuple:
+    """Shares of scale codes as the species fields every other source uses.
+
+    Returns (dominant, readable, structured, unknown). `unknown` holds codes
+    not in SCALE_SPECIES - kept out of the mix and reported, rather than
+    named by guesswork.
+    """
+    from .species import HS, HS_OTHER
+    known = {c: p for c, p in shares.items() if c in SCALE_SPECIES}
+    unknown = {c: p for c, p in shares.items() if c not in SCALE_SPECIES}
+    if not known:
+        return "", "", [], unknown
+    total = sum(known.values())
+    ordered = sorted(known.items(), key=lambda kv: -kv[1])
+    readable, structured = [], []
+    for code, pct in ordered:
+        name, genus, sp = SCALE_SPECIES[code]
+        share = round(pct / total * 100.0, 1)
+        # Every measured share is kept in the structured list. The readable
+        # one leaves out what would print as "0%", which says nothing.
+        if share >= 0.5:
+            readable.append("{} {:.0f}%".format(name, share))
+        structured.append({"CommonName": name, "Genus": genus,
+                           "Species": sp, "HSCode": HS.get(genus, HS_OTHER),
+                           "ScaleCode": code, "ProportionPct": share})
+    return (SCALE_SPECIES[ordered[0][0]][0], "; ".join(readable), structured,
+            unknown)
 
 
 def _iso(v) -> str:

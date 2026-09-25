@@ -62,8 +62,40 @@ def _identity(props: dict) -> str | None:
     return None
 
 
+def _register_date(v) -> str:
+    """A register date as YYYY-MM-DD, from either service's form of it.
+
+    The REST service gives epoch milliseconds and the WFS one gives
+    `2025-08-01Z`, and the same field can arrive either way depending on
+    which answered.
+    """
+    if v in (None, ""):
+        return ""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        from datetime import datetime, timezone
+        try:
+            return datetime.fromtimestamp(v / 1000.0,
+                                          timezone.utc).date().isoformat()
+        except (OverflowError, OSError, ValueError):
+            return ""
+    s = str(v).strip()
+    return s[:10] if len(s) >= 10 and s[4] == "-" and s[7] == "-" else ""
+
+
 def _tag(res: Resolution, props: dict | None) -> dict:
     out = dict(props or {})
+    # The harvest dates the register itself recorded, lifted into named
+    # fields before the schema filter strips the register's own columns.
+    # For a block named by a mark on a delivery these are the ministry's
+    # record of when it was cut - better evidence than a detection, and far
+    # better than a neighbour's date. They were fetched all along and thrown
+    # away one step later.
+    # The chipper whose pool this block came from, where it came from one.
+    out["harp_pool_chipper"] = getattr(res, "pool_chipper", "") or ""
+    out["harp_register_harvest_start"] = _register_date(
+        out.get("DISTURBANCE_START_DATE"))
+    out["harp_register_harvest_end"] = _register_date(
+        out.get("DISTURBANCE_END_DATE"))
     out.update({
         "harp_source_id": res.source_id,
         "harp_identifier": res.identifier,
@@ -118,10 +150,20 @@ def assemble(results: Iterable[Resolution], dedupe: bool = True
                 if res.source_id not in ids:
                     ids.append(res.source_id)
                 kept["harp_also_source_ids"] = ";".join(ids)
+                # Every chipper this block reached us through, from every
+                # copy. A block in two pools - S&R and Coastland's chipper
+                # share one - or a log-arrival block that is also in a pool,
+                # must keep every link: whichever copy survives, a walkback
+                # through any of those chippers has to find it.
+                chippers = sorted({c for c in (
+                    str(kept.get("harp_pool_chipper") or "").split(";")
+                    + str(props.get("harp_pool_chipper") or "").split(";"))
+                    if c})
                 # keep the better tier if a duplicate arrived by a better route
                 if Tier(props["harp_tier"]).value < kept["harp_tier"]:
                     kept.update({k: v for k, v in props.items()
                                  if k.startswith("harp_")})
+                kept["harp_pool_chipper"] = ";".join(chippers)
                 continue
 
             if ident:

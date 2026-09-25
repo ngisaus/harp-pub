@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Zip up the HARP code base, for review or for dropping into the NGIS repo.
+
+    python pack_source.py
+
+Writes harp_source.zip next to itself. Run it from the working folder - the
+one holding harp/, tools/ and tests/. Unzip it over the repo and commit, or
+send it as it is.
+
+WHAT GOES IN
+    the harp package with its configs and reference data, tools, tests, docs,
+    functions, terraform, and the files at the root - pyproject, README,
+    VERSION, .gitignore.
+
+WHAT DOES NOT
+    .git, caches and build output; the data folders, the library and the
+    quarantine, which hold the client's own material and the months in
+    progress; the spreadsheets, zips and tree maps that sit in the tree but
+    are not source; the 2,191 generated files under tools/data.
+
+Named explicitly rather than by exclusion. A packer that decides what to
+carry by listing what to skip carries whatever it forgot.
+
+VERSION
+    2.0  Carries what it is told to rather than skipping what it is told to.
+         Adds the reference tables and the pulp group crosswalk, the docs,
+         functions and terraform; stops carrying stray README files from the
+         data folders, the spreadsheets in tools, the tree maps and the zips.
+         Absorbs pack_repo.py, which existed briefly and is gone.
+    1.0  Everything source-shaped in the tree, minus a list of folders to
+         skip.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "harp_source.zip")
+
+# Folders carried whole, subject to the rules below.
+CARRY_DIRS = ("harp", "tools", "tests", "docs", "functions", "terraform")
+
+# Files at the root worth carrying.
+CARRY_ROOT = ("pyproject.toml", "README.md", "VERSION.md", ".gitignore",
+              "pack_source.py")
+
+# What a file has to look like to be source.
+CARRY_EXT = {".py", ".yaml", ".yml", ".toml", ".md", ".txt", ".cfg", ".ini",
+             ".json", ".pdf"}
+
+# Data files that are part of the code base rather than the client's work:
+# the supplier tables the pipeline reads on every run, and the pulp group
+# crosswalk, which is methodology.
+CARRY_NAMES = {"supplier_aliases.csv", "supplier_areas.csv",
+               "supplier_locations.csv", "supplier_register.csv",
+               "supplier_register_template.csv", "species_groups.csv"}
+
+# Never, wherever they appear.
+SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".venv", "venv",
+             "node_modules", "harp.egg-info", ".idea", ".vscode",
+             # the working data and the months themselves
+             "data", "harp-library", "harp-quarantine", "_replaced",
+             "inbox", "outbox", "rejects", "staging", "manifest", "intake",
+             "downloads", "cache", "quarantine",
+             # generated output that lives inside tools/
+             "c2_probe_output", "fpars_out", "mill_out", "catchment_out",
+             "candidate_out", "fpa_probe_out", "dmp_output", "split_out",
+             "ptm_output", "vri_cache", "name_out", "dating",
+             # somebody else's repository, checked out inside this one
+             "tracemark-eo"}
+
+SKIP_PATTERN = re.compile(r"^\d{4}-\d{2}_run-\d+$")      # 2026-07_run-114328
+
+# Looks like source by its extension, is not.
+SKIP_FILES = re.compile(r"^(tree_map_.*\.txt|harp_source\.zip|harp_repo\.zip"
+                        r"|~\$.*)$")
+
+__version__ = "2.0"
+
+MAX_BYTES = 5 * 1024 * 1024
+
+
+def wanted(root: str, name: str) -> bool:
+    if SKIP_FILES.match(name):
+        return False
+    if name in CARRY_NAMES:
+        return True
+    if os.path.splitext(name)[1].lower() not in CARRY_EXT:
+        return False
+    try:
+        return os.path.getsize(os.path.join(root, name)) <= MAX_BYTES
+    except OSError:
+        return False
+
+
+def main():
+    kept, total = 0, 0
+    with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in CARRY_ROOT:
+            path = os.path.join(HERE, name)
+            if os.path.isfile(path):
+                z.write(path, name)
+                kept += 1
+                total += os.path.getsize(path)
+                print("  " + name)
+        for top in CARRY_DIRS:
+            base = os.path.join(HERE, top)
+            if not os.path.isdir(base):
+                continue
+            for root, dirs, files in os.walk(base):
+                dirs[:] = [d for d in dirs
+                           if d not in SKIP_DIRS and not SKIP_PATTERN.match(d)]
+                for f in sorted(files):
+                    if not wanted(root, f):
+                        continue
+                    path = os.path.join(root, f)
+                    rel = os.path.relpath(path, HERE).replace(os.sep, "/")
+                    z.write(path, rel)
+                    kept += 1
+                    total += os.path.getsize(path)
+                    print("  " + rel)
+
+    print("\npack_source {}".format(__version__))
+    print("{} file(s), {:.1f} KB of code base".format(kept, total / 1024))
+    print("  {}  ({:.1f} KB zipped)".format(OUT, os.path.getsize(OUT) / 1024))
+    print("\nUnzip it over the repo, then read `git status` before "
+          "committing.")
+
+
+if __name__ == "__main__":
+    main()

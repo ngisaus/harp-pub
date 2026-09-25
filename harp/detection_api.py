@@ -266,13 +266,117 @@ def describe(feats: list[dict], log=print) -> dict:
             else "", "undated": undated}
 
 
+# The service refuses a request much over 30 MB - one month came to 39.76 MB
+# and was turned away with HTTP 413. A month's size depends on how much of it
+# dissolves into a district: where a district is present, thousands of blocks
+# merge into one outline; where none is, they stay separate and carry every
+# vertex. That varies month to month with who delivered, so the submission is
+# split rather than hoped about.
+# 25 MB was accepted, but the job behind it failed. 10 keeps each batch well
+# inside what the service and its query engine handle; more, smaller jobs
+# cost only time.
+MAX_SUBMIT_MB = 10.0
+
+
+def limit_from(cfg) -> float:
+    """The configured batch size. One helper, because a caller that forgets
+    it silently uses a different limit from the one in the config - which is
+    exactly what `harp detect` did."""
+    return float(((getattr(cfg, "sources", None) or {}).get("detection")
+                  or {}).get("max_submit_mb", MAX_SUBMIT_MB))
+
+
+def _parts_of(feature: dict) -> list:
+    """A union feature's parts, each as its own polygon geometry."""
+    geom = feature.get("geometry") or {}
+    if geom.get("type") == "MultiPolygon":
+        return [{"type": "Polygon", "coordinates": c}
+                for c in geom.get("coordinates") or []]
+    if geom.get("type") == "Polygon":
+        return [geom]
+    return []
+
+
+def split_for_submit(path: str, out_dir: str, max_mb: float = MAX_SUBMIT_MB,
+                     log=print) -> list:
+    """The submission, in as few files as fit under the limit.
+
+    Returns [path] unchanged where it already fits. Splitting the union does
+    not change what is searched: the parts are the same parts, sent in
+    batches.
+    """
+    if os.path.getsize(path) / (1024 * 1024) <= max_mb:
+        return [path]
+    with open(path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    feats = doc.get("features") or []
+    parts, props = [], {}
+    for f in feats:
+        parts.extend(_parts_of(f))
+        props = props or (f.get("properties") or {})
+    if len(parts) < 2:
+        # One enormous part. Nothing to split on; let the service answer.
+        return [path]
+
+    limit = max_mb * 1024 * 1024
+    batches, current, size = [], [], 0
+    for part in parts:
+        n = len(json.dumps(part))
+        if current and size + n > limit:
+            batches.append(current)
+            current, size = [], 0
+        current.append(part)
+        size += n
+    if current:
+        batches.append(current)
+
+    stem = os.path.splitext(os.path.basename(path))[0]
+    out = []
+    for i, batch in enumerate(batches, 1):
+        p = os.path.join(out_dir, "{}_part{}of{}.geojson".format(
+            stem, i, len(batches)))
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump({"type": "FeatureCollection",
+                       "name": doc.get("name", "harp_search_union"),
+                       "metadata": doc.get("metadata", {}),
+                       "features": [{"type": "Feature",
+                                     "properties": dict(props),
+                                     "geometry": {
+                                         "type": "MultiPolygon",
+                                         "coordinates": [b["coordinates"]
+                                                         for b in batch]}}]},
+                      fh)
+        out.append(p)
+    log("  {:.1f} MB is over the {:g} MB the service accepts - sent as {} "
+        "batches of the same parts".format(
+            os.path.getsize(path) / (1024 * 1024), max_mb, len(out)))
+    return out
+
+
 def run(union_path: str, start: str, end: str, out_dir: str,
-        base: str = DEFAULT_BASE, token: str = "", log=print) -> tuple:
-    """Submit, wait, download, read. Returns (features, raw_path, summary)."""
-    job = submit(union_path, start, end, base, token, log)
-    status = wait(job, base, token, log)
-    raw = download(status, out_dir, job, log)
-    feats = to_features(raw, log)
+        base: str = DEFAULT_BASE, token: str = "", log=print,
+        max_mb: float = MAX_SUBMIT_MB, keep_batches: bool = False) -> tuple:
+    """Submit, wait, download, read. Returns (features, raw_path, summary).
+
+    Sent in batches where the file is over what the service accepts. Each
+    batch is a separate job; their detections are read together, because the
+    parts were one submission and the month does not care how it was posted.
+    The batch files are removed once they have been answered, unless
+    keep_batches - they rebuild from the union, which is kept.
+    """
+    paths = split_for_submit(union_path, out_dir, max_mb, log)
+    jobs, raws, feats = [], [], []
+    for i, p in enumerate(paths, 1):
+        if len(paths) > 1:
+            log("  batch {} of {}".format(i, len(paths)))
+        job = submit(p, start, end, base, token, log)
+        status = wait(job, base, token, log)
+        raw = download(status, out_dir, job, log)
+        jobs.append(job)
+        raws.append(raw)
+        feats.extend(to_features(raw, log))
+    job = "; ".join(jobs)
+    raw = raws[0] if raws else ""
 
     if not feats:
         # An empty result is a real answer, but it is not a month's work and
@@ -285,7 +389,28 @@ def run(union_path: str, start: str, end: str, out_dir: str,
             "it is not a month, so nothing has been written.\n"
             "  The raw response is at {}".format(raw))
 
+    if len(paths) > 1:
+        log("  {} batch(es) returned {:,} detection(s) between them".format(
+            len(paths), len(feats)))
+        # The batch files are duplication: every part of them is in the union
+        # beside them, which is kept, so any of them can be rebuilt. At forty
+        # megabytes a month they would pile up for nothing. The raw responses
+        # stay - those are the service's own answers and cannot be rebuilt.
+        if not keep_batches:
+            freed = 0
+            for f in paths:
+                if f == union_path:
+                    continue
+                try:
+                    freed += os.path.getsize(f)
+                    os.remove(f)
+                except OSError:
+                    pass
+            if freed:
+                log("  batch file(s) removed, {:.0f} MB - they rebuild from "
+                    "the union beside them".format(freed / (1024 * 1024)))
     summary = describe(feats, log)
     summary["job"] = job
     summary["raw"] = raw
+    summary["raws"] = raws
     return feats, raw, summary

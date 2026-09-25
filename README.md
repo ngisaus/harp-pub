@@ -2,7 +2,7 @@
 
 # HARP — Harvest Area Resolution Pipeline
 
-**Version 0.36.1** · 11 September 2026 · see `VERSION.md` for what changed
+**Version 0.45.2** · 24 September 2026 · see `VERSION.md` for what changed
 
 HARP aggregates likely harvest areas associated with timber log and wood chip purchases by Harmac Pacific.
 
@@ -117,186 +117,128 @@ These include:
 
 A typical monthly run is:
 
-    harp run ./data/inbox/2026-07 --month 2026-07
+    harp run ./data/intake/monthly/2026-07/2026-07-001 --month 2026-07
+
+The steps below are in the order a run takes them.
 
 ### 1. Sort
 
-Incoming files are identified by their column structure rather than their filenames.
+Incoming files are identified by their column structure rather than their
+filenames, which have proven inconsistent.
 
-This is intentional. Source filenames have proven inconsistent and are not treated as reliable identifiers.
+### 2. What arrived
 
-### 2. Resolve
+The month's work comes from the chip delivery record, not the supply register.
+The register lists everything the client might buy from; most of it did not
+deliver this month.
 
-Each supply source is passed through an ordered series of resolution methods. The first method that produces usable geometry is retained.
+Each delivered source is sorted by kind: a sawmill's residual chips, the
+client's own logs chipped under toll, their own tenure, or their own material
+moving. January to July 2026 was 64% residual chips, 35% toll chipped and 1%
+own yard. Residual chips carry no timber mark and are bounded by a search
+area; toll-chipped chips are traced through the pool of marks the register
+routes to the chipper.
 
-Examples include:
+**Barges** record their tonnage as VU rather than BDT, and are converted
+through the client's factors - 0.658 BDT per VU. They are about a quarter of
+the fibre.
 
-- a BC timber mark resolving to a cut block;
-- a private timber mark resolving to the titled parcel from which it was scaled;
-- a supplier resolving to forest tenure held by that company; or
-- a Washington supplier resolving to registered Forest Practices applications.
+The delivery record must belong to the month being declared, or the run stops.
+`harp supply` reports all of this without making a query.
 
-### 3. Establish search areas
+### 3. Log arrivals
 
-Sources that cannot be resolved directly are assigned the most specific reasonable geographic search area available.
+Which timber marks arrived, when, where and as what species - from the log
+scale returns, the client's load exports, or a combined monthly `Log_Marks`
+file. A mark on a real arrival names a specific harvest, so it resolves to a
+cut block and is finished.
 
-Depending on the source, this may include:
+Each log is dated by its boom's arrival rather than its creation, and takes its
+species as scaled at the mill. Log volume never enters the month's tonnage:
+those logs arrive again later as chips.
 
-- a known supplier operating area;
-- a Natural Resource District;
-- a county;
-- a national forest; or
-- another manually defined supply area.
+### 4. Resolve
 
-Where no usable geographic boundary is available, no geometry is created and the source is recorded as unresolved.
+Each identifier is passed through an ordered series of resolution methods,
+and the first that produces usable geometry is kept: a timber mark to its cut
+block, a private mark to the titled parcel it was scaled from, a supplier to
+its forest tenure, a Washington supplier to its Forest Practices applications.
 
-### 3b. Producer-declared areas
+### 5. Search areas
 
-Where the drop contains harvest areas a producer exported themselves, they are
-read here and join the resolved geometry. They need no search area and no
-detection.
+Merchant suppliers who delivered this month, and cannot be resolved directly,
+get the most specific search area available: their own operating area, a
+natural resource district, a county or a national forest. Suppliers who did not
+deliver get none, and neither do toll chippers, whose fibre is traced through
+the pool.
 
-Files are recognised by their structure rather than their supplier, and they
-are deduplicated: one batch held 1,450 features and 370 distinct ones, because
-a block feeding several booms is exported once per boom. Longitude given in
-0–360 convention is normalised. Points without boundaries, slivers and reversed
-dates are annotated rather than dropped.
+### 6. Supplier declarations
 
-A feature belongs to every month it had production in, so a block consumed
-across three months appears in all three.
+A supplier telling us where their wood came from, whatever shape it arrives in.
+A producer's own exported harvest areas are taken at their word, with their
+own species and dates. A table of Washington permit numbers - scanned, and read
+by OCR - is resolved in the public register.
 
-### 4. Split
+### 7. Link each plot to its chip deliveries
 
-Geometry is separated into three groups:
+Every plot is given the chip deliveries it can enter the mill through - its own
+supplier for a search area, the chipper for a toll pool block or a log-arrival
+block. This is what a lot's walkback matches on. A mark with no route to any
+chipper is linked to every toll chipper that delivered, so it stays traceable.
 
-1. resolved harvest areas;
-2. tenure or registered harvest areas; and
-3. broader search areas.
+### 8. Split, and what is ready
 
-Resolved harvest areas require no further detection. The remaining areas are passed to the change-detection stage.
+Geometry is separated into finished harvest areas, registered areas to search,
+and broader search areas. The run then reports everything by category - what
+is finished, what will be searched, what did not resolve - before anything is
+submitted.
 
-### 5. Detect
+### 9. Detect
 
-Tenure and search areas are combined into a submission geometry and sent to the NGIS change-detection service for the applicable time period.
+Everything to be searched is combined and sent to the NGIS change-detection
+service, for the month and the two months before it: a chip delivered in May
+came from a log cut before May. `lag_months` in config.
 
-The service uses HLS-DIST-derived harvest detection to identify likely recent clearing activity within the submitted areas.
+### 10. Attribute
 
-### 6. Attribute
+Detections are joined back to the areas they fell inside. Each appears once,
+at the strongest tier that contained it. Where several suppliers' areas
+contain it, the largest by that month's tonnage is named and the rest listed as
+candidates - and every one of them can reach it in a lot's walkback.
 
-Detection results contain harvest geometry and dates but do not inherently identify the original supplier.
+### 11. Harvest dates
 
-HARP spatially joins the returned detections against the supplier-specific input geometries to restore that attribution.
+The register's own record of the cut first, then a producer's stated dates,
+then the detection's date bracketed a month either side, then a second
+detection call for blocks still undated. `harp_harvest_basis` says which.
 
-The original supplier geometries are therefore retained separately from the combined detection submission.
+### 12. Species
 
-### 6b. What is ready
+As scaled at the mill for a mark that arrived; as stated by the producer for a
+declared area; otherwise from Canada's leading-species raster or the US forest
+type raster. A stated or scaled species is never overwritten by a raster.
 
-Before anything is submitted, the run reports everything it holds by category:
-what is finished and needs no detection, what will be searched, what did not
-resolve, and what has been flagged and carried forward anyway.
+### 13. Gaps
 
-This is the last point at which the shape of a month can be reviewed before the
-numbers change.
+What the services left unanswered is estimated from the nearest detected
+features, and marked `harp_estimated`. A block resolved from the register is
+never given an estimated date. Above 15% of a month the run says so loudly.
 
-### The window a month searches
+### 14. Pulp groups
 
-A month searches the two months before it as well as itself. A May run covers
-1 March to 31 May and declares for May.
+Every plot's species is rolled up into the mill's three pulp groups - DFIR,
+HEMBAL, RCEDAR - which is how a production lot is measured.
 
-A chip delivered in May came from a log cut before May. Searching only May
-finds harvest that has not been delivered yet and misses the harvest that fed
-the month. `lag_months` in config.
+### 15. EUDR fields
 
-### 1b. What arrived
+`ProducerName`, `ProducerCountry`, `ProductionPlace` and `Area`, added alongside
+everything else. A field that cannot be filled is omitted rather than left
+blank.
 
-The month's work comes from the delivery record, not the supply register. The
-register lists everything the client might buy from; most of it did not
-deliver this month, and a good deal of it arrives back later under a
-different source entirely.
+### 16. Validate and stage
 
-Each delivered source is sorted by what kind of arrival it is - a sawmill's
-residual chips, the client's own logs chipped out under toll, their own
-tenure, or their own material moving. Roughly 71% of a month by mass is
-residual chips, which carry no timber mark and are bounded at district level.
-
-`harp supply` reports this without making a query.
-
-### 3b. Supplier declarations
-
-A supplier telling us where their wood came from, whatever shape it arrives
-in. One exports GeoJSON with the boundary in it; another prints a table of
-Washington permit numbers and scans it.
-
-A declaration carrying geometry is taken at their word. One carrying
-identifiers is resolved in a public register - a Forest Practices permit
-gives the approved harvest units under it, and detection narrows them to the
-month.
-
-A scan is read by OCR, and nothing about it has to be trusted: a permit that
-misreads will not resolve, and one that resolves is right.
-
-### 3c. Log deliveries
-
-Which timber marks arrived, and when. A mark on a real arrival names a
-specific harvest, so these resolve to a cut block and are finished.
-
-Their volume is cubic metres of log rather than bone-dry tonnes of chip, and
-it never enters the month's tonnage: those logs are chipped elsewhere and
-arrive again later as chips.
-
-Read for the facts rather than the layout - which mark, when it came, how much
-- so a scale return and a hand-made spreadsheet both work.
-
-### 7b. Harvest dates
-
-Every feature that can carry one gets `HarvestStartDate` and `HarvestEndDate`,
-bracketed one month either side of when a satellite observed the change. A
-producer's own dates are used where given; blocks that resolved without
-detection get a second call of their own.
-
-The dates are derived rather than observed, and `harp_harvest_basis` says so
-on every feature.
-
-### 7c. Species
-
-What was growing there, from Canada's annual leading-species raster and the US
-forest type raster, through Earth Engine. Each feature is counted by class over
-its own area; a point is read as a circle of the area it states.
-
-The two rasters answer slightly different questions and their percentages
-should not be averaged across the border. The basis field names which was read.
-
-### 7d. Gaps
-
-The services leave a few percent of a month unanswered. Those are estimated
-from the nearest features that do have a value - nearest by distance rather
-than by supplier.
-
-Every filled feature is marked `harp_estimated` and its basis says so. Above
-15% of a month the run says so loudly, because that is no longer filling gaps.
-
-### 6b. One detection, one feature
-
-A detection can fall inside several suppliers' search areas at once, and
-inside a registered block and a district at the same time. It appears once,
-under the strongest area that contained it.
-
-Where several suppliers are candidates, the largest by that month's tonnage is
-named and the rest are listed on `harp_producer_candidates`, with
-`harp_producer_source` saying in words that it is a ranking rather than an
-establishment. Those fields are absent where there was only one candidate.
-
-### 7. Validate and stage
-
-The resulting harvest dataset is:
-
-1. consolidated;
-2. cleaned;
-3. validated;
-4. revalidated where necessary; and
-5. staged for review.
-
-An approved month can then be added to the HARP library.
+The month is checked against the EUDR geometry rules, cleaned, and staged as
+pending. It enters the library only when approved.
 
 ---
 
@@ -381,7 +323,9 @@ delivery, its traceability is recorded as indirect.
 
 Production lots are processed using:
 
-    harp lot ./data/inbox/2026-07
+    harp lot ./data/intake/monthly/2026-07/2026-07-001
+
+or from the **Lots** tab of the desktop window. Both run the same walkback.
 
 Harmac production lots are made from wood chips accumulated from multiple deliveries and mixed in storage before entering production.
 
@@ -391,14 +335,28 @@ HARP addresses this using a historical walkback.
 
 For each production lot, the system:
 
-1. reads the lot weight and species composition;
+1. reads the lot weight and its split across the three pulp groups;
 2. converts the production quantity to an estimated required mass of wood chips;
-3. applies the configured safety margin; and
-4. walks backward through the delivery record until the required quantity of each species has been accounted for.
+3. applies the configured safety margin - currently 2×;
+4. walks backward from the moment the lot finished, taking only loads whose
+   pulp group the lot still needs, until each group is covered; and
+5. pulls every plot that could have entered through a delivery in that window.
 
-All suppliers represented within that delivery window are included in the resulting lot dataset.
+A load's species comes from its scale code, through the pulp group crosswalk.
+Barges count through their VU. The walk reads the monthly input library, as
+many months back as each lot needs; name a single delivery file with
+`--deliveries` to restrict it.
 
-The current default margin is 2×.
+A plot is matched on the chip deliveries it can enter through - so a lot fed by
+DCT reaches the pool blocks and log-arrival blocks behind DCT's chips, and a
+small mill sharing a district with a bigger one reaches every plot in it.
+Log-arrival and declared plots are also read from the two months before, since
+logs are chipped after they arrive.
+
+Each plot is scored 0 to 100 on how closely its species matches the lot's, and
+the package lists the best matches first. Nothing is dropped for its species.
+
+A lot the deliveries cannot cover produces nothing.
 
 This accounts for uncertainty introduced by chip storage and reclaim, including material that may remain in storage for an extended period before entering production.
 
@@ -467,7 +425,7 @@ covered can span several months of deliveries.
 
 ## Reference data
 
-Four files ship inside the package and are used unless something else is
+Five files ship inside the package and are used unless something else is
 given. They are ours rather than the client's, and needing to select them is
 itself a failure mode: a run without mill locations builds a circle round a
 town name for every supplier and says nothing.
@@ -478,11 +436,22 @@ town name for every supplier and says nothing.
 | `supplier_aliases.csv` | supplier to tenure client number |
 | `supplier_locations.csv` | mill location and district per supplier |
 | `supplier_areas.csv` | operating areas stated by hand |
+| `species_groups.csv` | scale code, genus or name to the mill's pulp group |
+
+**`species_groups.csv` should be committed with the code.** It is methodology,
+not client data, but the repository's `*.csv` rule excludes it. Add this line to
+`.gitignore`, after `*.csv`:
+
+    !harp/reference/species_groups.csv
+
+Two settings in config sit alongside these: `sources.supply.toll_chippers`, the
+chippers whose receipts are the client's own logs, and
+`sources.supply.chipper_yards`, the sort yards that feed each chipper.
 
 A copy in `data/registry` is preferred over the packaged one, so a file being
 edited locally keeps being used. `sources.reference.path` overrides both.
 
-A run lists all four and their row counts before resolving anything.
+A run lists all five and their row counts before resolving anything.
 
 ## Installation
 
@@ -576,11 +545,11 @@ its state so that a file moved out of context still explains itself.
 
 ## Documentation
 
-`docs/HARP_Design_v1_1_0.md`
+`docs/HARP_Design_v1_2_0.md`
 
 Detailed description of the pipeline, resolution methods, precision tiers, and processing workflow.
 
-`docs/HPA1_Decisions_Log_v1_6.md`
+`docs/HPA1_Decisions_Log_v1_7.md`
 
 Record of significant design decisions, including the date, rationale, and any later reversals.
 

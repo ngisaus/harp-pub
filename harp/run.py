@@ -45,12 +45,14 @@ either a harvest area or a place to look for one.
 
 from __future__ import annotations
 
+import json
 import os
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 
 from . import declarations
 from . import log_deliveries
+from . import pulp_groups
 from . import reference
 from . import lots as lots_stage
 from . import supply as supply_stage
@@ -87,6 +89,14 @@ SCHEMA = [
     # against - absent when one supplier's area contained it and no
     # judgement was needed.
     "harp_producer_candidates", "harp_producer_count",
+    # When the register says the block was cut. Only where it recorded one.
+    "harp_register_harvest_start", "harp_register_harvest_end",
+    # The species as the mill's three pulp groups, for matching a lot.
+    "harp_pulp_groups", "harp_pulp_group_dominant",
+    # The chip deliveries a plot can enter the mill through - what a lot's
+    # walkback matches on - and what that link rests on.
+    "harp_delivery_suppliers", "harp_delivery_basis",
+    "harp_pool_chipper", "harp_producer_code",
     # The source a feature came from. Set at assembly and, until now, dropped
     # here - which meant a lot walkback could ask the library for geometry by
     # supplier but never by the delivery it had actually identified.
@@ -202,6 +212,111 @@ def _kind_of(props: dict) -> str:
     if props.get("harp_is_envelope"):
         return "tenure_block"
     return "cut_block"
+
+
+def _delivered_merchants(plan) -> set:
+    """The suppliers who sent sawmill chips this month - the only ones a
+    search area is built for."""
+    return {str(e["supplier"]).strip().upper() for e in plan
+            if e["kind"] == supply_stage.MERCHANT}
+
+
+def _link_deliveries(features, register, arrivals, plan, cfg,
+                     log=print) -> None:
+    """Which chip deliveries each plot can enter the mill through.
+
+    A lot's walkback arrives holding chip deliveries and asks which plots came
+    in through them. The plots used to say only who harvested them - Mosaic,
+    a log seller - and for toll-chipped fibre the delivery's supplier is the
+    chipper. A DCT walkback walked straight past Mosaic's areas and the cut
+    blocks its logs came from, and took DCT's own district instead.
+
+    Every plot now carries the delivery suppliers it can be reached through,
+    and what that rests on:
+
+      delivered   a source that delivered this month, resolved on its own
+      pool        a block in a chipper's pool
+      location    the mark's boom arrived at that chipper's sort yard
+      routing     the register routes the mark to that chipper
+      supplier    the producer sends its other marks there
+      unrouted    no route at all - every toll chipper that delivered this
+                  month, so the mark stays traceable from any of them
+      own         a search area, reached through its own supplier
+
+    A detection later takes the union of every area it falls in, so a
+    supplier who is only a candidate on a plot still reaches it.
+    """
+    opts = supply_stage.settings(cfg)
+    router = supply_stage.MarkRouter(register, opts["toll_chippers"],
+                                     opts["chipper_yards"], arrivals)
+    # A chipper's code in the config is not always the code its chips arrive
+    # under - Coastland's custom chipping is CWI-CC here and CWI on the
+    # delivery - so the month's own deliveries say which it is.
+    chip_supp = defaultdict(set)
+    delivered = {}
+    for e in plan:
+        delivered[str(e["source_id"]).strip()] = str(e["supplier"]).upper()
+        if e["kind"] == supply_stage.TOLL and e.get("chipper"):
+            chip_supp[e["chipper"]].add(str(e["supplier"]).upper())
+    delivering = sorted(chip_supp)
+
+    def suppliers_of(chippers):
+        out = set()
+        for c in chippers:
+            out |= chip_supp.get(c) or {str(c).upper()}
+        return sorted(out)
+
+    basis_count, unrouted = Counter(), []
+    for f in features:
+        p = f["properties"]
+        pool = [c for c in str(p.get("harp_pool_chipper") or "").split(";")
+                if c]
+        sid = str(p.get("harp_source_id") or "").strip()
+        mark = str(p.get("harp_identifier") or p.get("harp_timber_mark")
+                   or "").strip()
+        if p.get("harp_geometry_kind") == "producer_declared":
+            chippers, basis = router.for_supplier(p.get("harp_producer_code"))
+            direct = []
+        elif sid in delivered:
+            # Delivered this month under its own identifier - the delivery's
+            # supplier is its own.
+            chippers, basis, direct = pool, "delivered", [delivered[sid]]
+        elif mark and (pool or p.get("harp_path")):
+            routed, how = router.for_mark(mark)
+            chippers = sorted(set(pool) | set(routed))
+            basis = "pool" if pool else how
+            direct = []
+        else:
+            code = str(p.get("harp_supplier_code") or "").strip().upper()
+            p["harp_delivery_suppliers"] = json.dumps([code] if code else [])
+            p["harp_delivery_basis"] = "own"
+            basis_count["own"] += 1
+            continue
+        if not chippers and not direct:
+            chippers, basis = delivering, "unrouted"
+            unrouted.append(mark or str(p.get("harp_supplier") or "?"))
+        p["harp_delivery_suppliers"] = json.dumps(
+            sorted(set(direct) | set(suppliers_of(chippers))))
+        p["harp_delivery_basis"] = basis
+        basis_count[basis] += 1
+
+    labels = {"own": "search areas, through their own supplier",
+              "delivered": "delivered this month under their own identifier",
+              "pool": "blocks in a chipper's pool",
+              "location": "marks whose boom arrived at a chipper's sort yard",
+              "routing": "marks the register routes to a chipper",
+              "supplier": "through the producer's usual chipper",
+              "unrouted": "no route - linked to every toll chipper that "
+                          "delivered this month"}
+    log("")
+    log("{:,} plot(s) linked to the chip deliveries they can enter "
+        "through".format(sum(basis_count.values())))
+    for b in ("own", "delivered", "pool", "location", "routing", "supplier",
+              "unrouted"):
+        if basis_count[b]:
+            log("  {:>6}  {}".format(basis_count[b], labels[b]))
+    if unrouted:
+        log("  unrouted: {}".format(", ".join(sorted(set(unrouted))[:12])))
 
 
 def _split(features: list[dict], max_block_ha: float,
@@ -457,7 +572,8 @@ def _detect_and_join(cfg, month, start, end, harvest, tenure, search, stamp,
     try:
         feats, raw, summary = detection_api.run(
             union_path, start, end, os.path.join(out_dir, "2-detection"),
-            base=api_base or detection_api.DEFAULT_BASE, log=say)
+            base=api_base or detection_api.DEFAULT_BASE, log=say,
+            max_mb=detection_api.limit_from(cfg))
     except detection_api.DetectionError as exc:
         first = str(exc).splitlines()[0]
         # An empty return is an answer about coverage or the window. A
@@ -483,7 +599,7 @@ def _detect_and_join(cfg, month, start, end, harvest, tenure, search, stamp,
         "harp_detections", feats,
         {"job": summary["job"], "window": [start, end],
          "raw": os.path.basename(summary["raw"])})
-    written.extend([summary["raw"], det_path])
+    written.extend(list(summary.get("raws") or [summary["raw"]]) + [det_path])
     stage_cb("detect", "done", "{:,}".format(len(feats)))
 
     say("\n" + "=" * 66)
@@ -811,6 +927,13 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
     # old behaviour stands: resolve the register and say so.
     all_records = [identify.identify(r) for r in identify.load(supply)]
     plan, supply_report, pools = [], {}, {}
+    # The register's rows and the month's log arrivals, kept for linking each
+    # plot to the chip deliveries it can enter through.
+    supply_rows, log_arrivals = [], []
+    # Species scaled at the mill, by timber mark, from the log delivery
+    # records. Joined onto the month before the species stage so it is never
+    # replaced by a raster read.
+    scaled_species = {}
     delivery_file = _delivery_file(sorted_items)
     # Which timber marks arrived this month. A sectioned scale return keeps
     # its mark column on a later header row, so the sorter files it as
@@ -836,8 +959,10 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
             reg = reg.drop(columns=[c for c in reg.columns
                                     if str(c).startswith("[#")],
                            errors="ignore").to_dict("records")
+            supply_rows = reg
             loads = lots_stage.read_deliveries(delivery_file,
-                                               log=lambda *_a: None)
+                                               log=lambda *_a: None,
+                                               f=lots_stage.factors(cfg))
             plan, supply_report = supply_stage.plan_month(
                 loads, reg, month, cfg, log=say)
             if supply_report.get("wrong_month"):
@@ -879,6 +1004,11 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
                 try:
                     arrivals, _ar = log_deliveries.read(log_files,
                                                         month=month, log=say)
+                    log_arrivals = list(arrivals)
+                    for a in arrivals:
+                        if a.get("species"):
+                            scaled_species[a["identifier"].upper()] = (
+                                a["species"], a.get("species_basis", ""))
                     have = {str(getattr(r, "identifier", "")).strip().upper()
                             for r in records}
                     added = 0
@@ -1118,6 +1248,9 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
                 # tier for an area attributable to a supplier, searched by
                 # detection like any other.
                 res.tier = Tier.P2A
+                # As a field, not only in the note, so the plot can be traced
+                # through the chipper's deliveries.
+                res.pool_chipper = code
                 res.note("in the pool of blocks sent to {} for chipping. "
                          "Attributable to that chipper's deliveries, not to "
                          "one of them.".format(code))
@@ -1205,6 +1338,29 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
                     "a search area.".format(len(supplier_rows)))
                 say("  That is either a finished month or the wrong file. No "
                     "search areas will be built.")
+            # Only suppliers who sent sawmill chips this month. The register
+            # is a standing list of everyone the client deals with, and
+            # building a search area for all of it put harvest into January
+            # attributed to four suppliers who delivered nothing all year -
+            # 144 plots in a month they had no part in.
+            #
+            # Toll chippers are left out too, unless they also sell their own
+            # sawmill chips. Their fibre is the client's logs, traced through
+            # the pool; a search area round the chipper's own district would
+            # be a false origin.
+            if plan:
+                delivered = _delivered_merchants(plan)
+                before = len(supplier_rows)
+                supplier_rows = [r for r in supplier_rows
+                                 if str(r.get("code") or "").strip().upper()
+                                 in delivered]
+                say("  search areas for the {} merchant supplier(s) who "
+                    "delivered this month, of {} in the register".format(
+                        len(supplier_rows), before))
+            else:
+                say("  no delivery record, so search areas are built for "
+                    "every supplier in the register - which includes some "
+                    "who delivered nothing")
         except Exception as exc:
             say("could not read the supplier register: {}".format(exc))
             supplier_rows = []
@@ -1312,6 +1468,9 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
     say("=" * 66)
     everything = (list(collection["features"]) + list(catchment_feats)
                   + list(declared))
+    if plan:
+        _link_deliveries(everything, supply_rows, log_arrivals, plan, cfg,
+                         log=say)
     harvest, tenure, search, sizes = _split(everything, max_block_ha, log=say)
 
     say("\nsize of everything classed as a block or parcel:")
@@ -1426,6 +1585,41 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
         say("7c  SPECIES")
         say("=" * 66)
         stage_cb("species", "running")
+
+        # What the mill scaled, for any feature whose mark arrived this
+        # month - the cut block itself, and any harvest found inside a parcel
+        # under that mark. A record of what arrived, where the raster is a
+        # model of what was standing.
+        if scaled_species:
+            joined, odd = 0, {}
+            for f in merged:
+                p = f["properties"]
+                mark = str(p.get("harp_timber_mark") or "").strip().upper()
+                if not mark or mark not in scaled_species:
+                    continue
+                shares, how = scaled_species[mark]
+                dominant, readable, structured, unknown = \
+                    log_deliveries.species_mix(shares)
+                for code in unknown:
+                    odd[code] = odd.get(code, 0) + 1
+                if not dominant:
+                    continue
+                p["harp_species_dominant"] = dominant
+                p["harp_species"] = readable
+                p["harp_species_json"] = json.dumps(structured)
+                p["harp_species_basis"] = (
+                    "scaled at the mill, weighted by {}, from the log delivery "
+                    "record".format(how))
+                joined += 1
+            if joined:
+                say("  {:,} feature(s) take their species from what the mill "
+                    "scaled".format(joined))
+            if odd:
+                # Kept out of the mix rather than named by guesswork - a
+                # wrong genus would put the wrong HS code on the declaration.
+                say("  scale code(s) not yet mapped, left out of the mix: "
+                    "{}".format(", ".join("{} on {}".format(c, n)
+                                          for c, n in sorted(odd.items()))))
         try:
             merged, sp_report = species_stage.apply(merged, cfg, log=say)
             if not sp_report.get("enabled"):
@@ -1474,6 +1668,39 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
         except Exception as exc:
             stage_cb("gaps", "failed", str(exc)[:22])
             say("could not fill the gaps: {}".format(exc))
+
+        # Each feature's species as the three pulp groups a production lot is
+        # measured in. After the gaps are filled, so estimated species are
+        # rolled up too - and marked, since harp_estimated says so.
+        #
+        # This is what a lookback holds a lot's DFIR/HEMBAL/RCEDAR split
+        # against. It is the mill's piles, not botany: whitewood is declared
+        # as hemlock but walks back as fir, because that is where the mill
+        # puts it.
+        try:
+            groups = pulp_groups.load(cfg)
+            rolled, fell = 0, {}
+            for f in merged:
+                p = f["properties"]
+                shares, defaulted = pulp_groups.rollup(
+                    p.get("harp_species_json"), groups)
+                if not shares:
+                    continue
+                p["harp_pulp_groups"] = json.dumps(shares)
+                p["harp_pulp_group_dominant"] = max(shares, key=shares.get)
+                for name in defaulted:
+                    fell[name] = fell.get(name, 0) + 1
+                rolled += 1
+            say("")
+            say("{:,} feature(s) given their pulp group split".format(rolled))
+            if fell:
+                say("  placed in {} by default, having no rule of their own: "
+                    "{}".format(groups["default"], ", ".join(
+                        "{} ({})".format(k, v) for k, v in
+                        sorted(fell.items(), key=lambda kv: -kv[1])[:8])))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise RuntimeError("the pulp group rollup is broken: {}: "
+                               "{}".format(type(exc).__name__, exc)) from exc
 
         say("\n" + "=" * 66)
         say("8  EUDR FIELDS")

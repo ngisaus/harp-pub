@@ -83,6 +83,11 @@ sources:
       FFP: ["FRANKLIN CUSTOM"]
       CAHOY: ["CHIPS AHOY"]
       LONGHOH: ["LONGHOH"]
+      S&R: ["S&R YARD"]
+    # Log sort yards and the chipper each feeds, by the location code on the
+    # scale returns. Taken as DCT's yards pending the client's confirmation.
+    chipper_yards:
+      DCT: ["CLM", "CLN", "JDR"]
 
   reference:
     # The supplier alias table, mill locations and stated areas. Shipped with
@@ -149,6 +154,17 @@ sources:
       require_start: true
 
   detection:
+    # The largest submission the service is given at once.
+    #
+    # The union is split into batches of whole parts under this size; the
+    # parts are the same parts, so nothing about what is searched changes.
+    #
+    # Set low deliberately. 39.8 MB was refused outright with HTTP 413, and
+    # 25 MB and 10 MB were both accepted and then failed inside the service,
+    # on its own connection to BigQuery. The months that have gone through
+    # were 1.3 and 1.5 MB, so the working size is somewhere below that - and
+    # more, smaller jobs cost only time.
+    max_submit_mb: 2
     # How far before the declared month detection looks.
     #
     # A chip delivered in May came from a log cut before May. Searching only

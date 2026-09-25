@@ -111,6 +111,7 @@ def _basis(kind: str) -> str:
         "detection": "detection bracketed {} days either side".format(
             BRACKET_DAYS),
         "declared": "stated by the producer",
+        "register": "the harvest recorded in the public forest register",
         "none": "no observation places this harvest in the window",
     }.get(kind, kind)
 
@@ -137,6 +138,55 @@ def from_detection(features: list[dict], log=print) -> int:
             n += 1
     if n:
         log("  {:,} dated from their own detection".format(n))
+    return n
+
+
+def from_register(features: list[dict], log=print) -> int:
+    """The register's own record of when a block was cut, used as given.
+
+    For a block named by a mark on a delivery this is the ministry's record of
+    the harvest. It outranks detection - a detection is an observation that
+    something changed, the register records that it was cut - and it makes
+    the second detection call unnecessary for these blocks.
+
+    It matters most for exactly the blocks that detection cannot date. A log
+    delivered in January was often cut well before, outside a window that
+    reaches back only two months, so detection finds nothing and the block
+    used to be handed a neighbour's date - a confident wrong answer.
+
+    Not every block has one. The register fills these fields unevenly, and a
+    block without them falls through to detection and then to no date at all.
+    """
+    n, bad = 0, 0
+    for f in features:
+        p = f["properties"]
+        if p.get("HarvestStartDate"):
+            continue
+        a = str(p.get("harp_register_harvest_start") or "").strip()[:10]
+        b = str(p.get("harp_register_harvest_end") or "").strip()[:10]
+        if not a and not b:
+            continue
+        if a and b and b < a:
+            # Refused rather than swapped, for the same reason as a
+            # producer's: swapping asserts an order the source did not state.
+            p["harp_harvest_basis"] = (
+                "the register records {} to {}, which runs backwards".format(
+                    a, b))
+            bad += 1
+            continue
+        # A start with no end is a harvest still in progress, or one whose
+        # completion was never entered. The start is the fact; the end is
+        # left open rather than invented.
+        p["HarvestStartDate"] = a or b
+        p["HarvestEndDate"] = b
+        p["harp_harvest_basis"] = _basis("register") + (
+            "" if b else " - start only, no end recorded")
+        n += 1
+    if n:
+        log("  {:,} dated from the forest register".format(n))
+    if bad:
+        log("  {:,} had register dates that run backwards and were not "
+            "used".format(bad))
     return n
 
 
@@ -389,7 +439,8 @@ def date_undated(features: list[dict], start: str, end: str, cfg,
     try:
         feats, raw, summary = detection_api.run(
             probe_path, start, end, out_dir,
-            base=api_base or detection_api.DEFAULT_BASE, log=log)
+            base=api_base or detection_api.DEFAULT_BASE, log=log,
+            max_mb=detection_api.limit_from(cfg))
     except detection_api.DetectionError as exc:
         # Not a failure of the run. These features keep their geometry and
         # lose only their dates, which they did not have to begin with.
@@ -429,6 +480,9 @@ def apply(features: list[dict], start: str, end: str, cfg,
           log=print) -> tuple:
     """Dates on everything that can carry one, best source first."""
     log("")
+    # The register first: it is the record of the harvest rather than an
+    # observation of change, and it dates exactly the blocks detection cannot.
+    from_register(features, log=log)
     from_declaration(features, log=log)
     from_detection(features, log=log)
 

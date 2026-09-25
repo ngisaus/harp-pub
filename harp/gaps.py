@@ -191,19 +191,45 @@ def _mark(props: dict, what: str) -> None:
 
 def fill_dates(features: list[dict], k: int, max_km: float,
                log=print) -> dict:
-    donors, holes = [], []
+    donors, holes, left = [], [], 0
     for i, f in enumerate(features):
         c = centroid(f)
         if c is None:
             continue
         p = f.get("properties") or {}
         start = _iso(p.get("HarvestStartDate"))
+        basis = str(p.get("harp_harvest_basis") or "")
         if start:
-            seen = unbracket(start)
-            if seen:
-                donors.append((i, c, seen))
-        else:
-            holes.append((i, c))
+            # Only a date that came from a detection lends itself. Those are
+            # bracketed, so unbracketing recovers the observation; and they
+            # describe harvest seen in this window, which is what the
+            # features being estimated are.
+            #
+            # A date from the register or a producer is not bracketed -
+            # unbracketing would shift it a month - and it can describe a
+            # harvest long before this window, which would drag a fresh
+            # detection's estimate back toward it.
+            if basis.startswith("detection"):
+                seen = unbracket(start)
+                if seen:
+                    donors.append((i, c, seen))
+            continue
+        if str(p.get("harp_tier") or "") == "P1a":
+            # A block named by a mark on a delivery, with no date from the
+            # register and none from detection. It was often cut well before
+            # this window - which is why detection found nothing - so a
+            # neighbour's date would be a confident wrong answer. Left
+            # undated, and saying why.
+            p["harp_harvest_basis"] = (
+                "no harvest date in the register, and none observed in this "
+                "window - a delivered log's block can be cut long before, so "
+                "no date is estimated")
+            left += 1
+            continue
+        holes.append((i, c))
+    if left:
+        log("  {:,} registered block(s) with no date anywhere left undated "
+            "rather than estimated".format(left))
 
     if not holes:
         log("  every feature already has dates")

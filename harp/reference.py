@@ -92,6 +92,12 @@ def mills(cfg=None, override: str = "") -> str:
     return find(cfg, MILLS, override)
 
 
+def species_groups(cfg=None, override: str = "") -> str:
+    """Scale code, genus or name to the mill's pulp group - DFIR, HEMBAL,
+    RCEDAR - the three a production lot is measured in."""
+    return find(cfg, "species_groups.csv", override)
+
+
 def areas(cfg=None, override: str = "") -> str:
     return find(cfg, AREAS, override)
 
@@ -107,7 +113,9 @@ def describe(cfg=None) -> list:
     for label, name, fn in (("supplier register", REGISTER, register),
                             ("supplier aliases", ALIASES, aliases),
                             ("mill locations", MILLS, mills),
-                            ("stated areas", AREAS, areas)):
+                            ("stated areas", AREAS, areas),
+                            ("species groups", "species_groups.csv",
+                             species_groups)):
         path = fn(cfg)
         rows = 0
         try:

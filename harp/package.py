@@ -59,6 +59,13 @@ SIGNATURES = [
      "a real arrival, so these resolve to a cut block and are finished. "
      "Their volume is log, not chip, and is never added to the month's "
      "tonnage."),
+    # The same, spelt the way a person types it. Signatures match exactly, so
+    # without this a file headed "Timber Mark" fell through to the next thing
+    # it resembled - the supplier register, because it also had a Supplier
+    # column - and replaced the real register for the whole run. No log marks
+    # were read and no search areas were built.
+    ("log_delivery", {"Timber Mark"}, {"Lot ID"},
+     "a log delivery record - which timber marks arrived and when."),
     ("lot_list", {"Lot ID"}, set(),
      "the month's production lots - what was made, when, how much, and the "
      "measured species split. The walkback starts here."),
@@ -67,7 +74,13 @@ SIGNATURES = [
     ("mill_locations", {"supplier", "latitude", "district_code"}, set(),
      "mill locations, from `harp mills`. Reference data for the search "
      "areas."),
-    ("supplier_register", {"Supplier"}, {"Lot ID", "SOURCEID", "latitude"},
+    # A register lists suppliers. A file carrying a timber mark is a record
+    # of what arrived, whatever else it has in it - so a mark column rules a
+    # file out as a register, rather than relying on the log signatures above
+    # to catch every spelling first.
+    ("supplier_register", {"Supplier"},
+     {"Lot ID", "SOURCEID", "latitude", "TIMBER_MARK", "Timber Mark",
+      "TIMBERMARK", "UNITID"},
      "our own supplier register - says which suppliers still need a search "
      "area. Ours, not the client's."),
     ("supplier_geodata", {"geometry"}, set(),

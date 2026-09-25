@@ -1,0 +1,7 @@
+# Cloud Function deps. The harp package itself is vendored at deploy time.
+requests>=2.31
+PyYAML>=6.0
+fsspec>=2024.2
+gcsfs>=2024.2
+google-cloud-bigquery>=3.17
+functions-framework>=3.5

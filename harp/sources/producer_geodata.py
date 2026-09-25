@@ -69,6 +69,15 @@ ORIGINATOR_NAMES = {
     "mosaicforests.com": "Mosaic Forest Management",
 }
 
+# The same producers by the client's own supplier code, as the supply
+# register writes it. A declared area has no mark of its own to route, so its
+# chipper is found through the producer's other marks - and that needs the
+# producer's code. harp_supplier_code on these carries the producer's block id
+# instead, and is left as it is.
+ORIGINATOR_CODES = {
+    "mosaicforests.com": "MOSAIC",
+}
+
 # Values that are not a name. `PURCHASE Name` is the literal string a supplier
 # exports where they will not identify their upstream.
 PLACEHOLDER_NAMES = {"PURCHASE NAME", "PURCHASE", "NAME", "SUPPLIER NAME",
@@ -222,6 +231,25 @@ def _date_note(props: dict) -> str:
 
 # ──────────────────────────────── reading ──────────────────────────────────
 
+def _panhandle_at(lat: float) -> float:
+    """The longitude of the Alaska-BC boundary at this latitude.
+
+    Coarse, from the boundary's shape: it sits near the coast in the south and
+    swings west as the panhandle narrows. West of this line is Alaska, east is
+    British Columbia. Haida Gwaii and Prince Rupert sit south of where this
+    applies and are unaffected.
+    """
+    marks = [(54.6, -130.9), (56.0, -130.0), (57.0, -132.0), (58.0, -133.4),
+             (59.0, -136.0), (60.0, -139.0)]
+    if lat <= marks[0][0]:
+        return marks[0][1]
+    for (a_lat, a_lon), (b_lat, b_lon) in zip(marks, marks[1:]):
+        if lat <= b_lat:
+            f = (lat - a_lat) / (b_lat - a_lat)
+            return a_lon + f * (b_lon - a_lon)
+    return marks[-1][1]
+
+
 def _jurisdiction(geom) -> str:
     """Where a declared area is, from where it is.
 
@@ -235,13 +263,20 @@ def _jurisdiction(geom) -> str:
         lon, lat = c.x, c.y
     except Exception:
         return ""
+    # The Alaska panhandle, which reaches south to 54.7 and lies west of a
+    # boundary that runs inland up the coast. Without this, Viking Lumber's
+    # ground at Klawock - 56 N, 133 W - reads as British Columbia.
+    if lat >= 54.6 and lon <= _panhandle_at(lat):
+        return "AK"
     if lat >= 60:
         return "YT" if lon < -123 else "NT"
     if lat >= 49:
-        # North of the 49th on this coast is British Columbia, except the
-        # part of Washington that reaches above it - the Point Roberts
-        # exclave and the southern Gulf Islands are both west of -122.7.
         return "BC" if lon <= -114 else "AB"
+    if lat >= 48.29 and lon <= -123.2:
+        # Vancouver Island reaches down to about 48.3 N, and the boundary runs
+        # along the middle of Juan de Fuca Strait beneath it. The 49th parallel
+        # alone put Mosaic's blocks near Port Renfrew in Washington.
+        return "BC"
     if lat >= 45.5:
         return "WA" if lon <= -117 else "ID"
     if lat >= 42:
@@ -393,6 +428,8 @@ def read(paths, month: str = "", mark_lookup=None, log=print) -> tuple:
                 str(props.get("Originator") or "").lower(),
                 str(props.get("Originator") or "")),
             "harp_supplier_code": source_id_of(rec),
+            "harp_producer_code": ORIGINATOR_CODES.get(
+                str(props.get("Originator") or "").lower(), ""),
             "harp_geometry_kind": "producer_declared",
             "harp_method": "declared by the producer",
             "harp_source_system": str(props.get("Originator") or ""),

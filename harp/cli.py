@@ -16,6 +16,7 @@ scheduler attached - which is why there is no separate cloud codepath.
 from __future__ import annotations
 
 import argparse
+import glob
 import sys
 import json
 import os
@@ -234,29 +235,43 @@ def cmd_detect(cfg, args) -> int:
     """
     start, end = args.since, args.until
     if args.month:
-        try:
-            y, m = (int(x) for x in args.month.split("-")[:2])
-            start = start or date(y, m, 1).isoformat()
-            end = end or (date(y + (m == 12), (m % 12) + 1, 1)
-                          - timedelta(days=1)).isoformat()
-        except (ValueError, TypeError):
+        # The same window the run would use - the month and the two before
+        # it. Taking the month alone searched a different period than the run
+        # it was resuming, without saying so.
+        lag = int(((getattr(cfg, "sources", None) or {}).get("detection")
+                   or {}).get("lag_months", run_stage.LAG_MONTHS))
+        w_start, w_end = run_stage._window(args.month, lag)
+        if not w_start:
             _log("--month wants YYYY-MM")
             return 1
+        start, end = start or w_start, end or w_end
     if not (start and end):
         _log("give --month, or --since and --until")
         return 1
 
-    def load(pattern, default):
-        path = _latest(pattern or default)
+    def load(pattern, *defaults):
+        # A run writes into its own folder - outbox/2026-03_run-100314/
+        # 1-resolved/ - so the flat names only ever matched the older layout,
+        # and resuming a failed detection said there was nothing to submit.
+        path = ""
+        for candidate in ([pattern] if pattern else list(defaults)):
+            path = _latest(candidate)
+            if path:
+                break
         if not path:
             return [], ""
         with open(path, encoding="utf-8") as fh:
             return (json.load(fh).get("features") or []), path
 
-    tenure, t_path = load(args.tenure,
-                          f"{cfg.paths.outbox}/tenure-blocks-*.geojson")
-    search, s_path = load(args.search,
-                          f"{cfg.paths.outbox}/search-areas-*.geojson")
+    where = args.month or "*"
+    tenure, t_path = load(
+        args.tenure,
+        f"{cfg.paths.outbox}/{where}_run-*/1-resolved/tenure-blocks.geojson",
+        f"{cfg.paths.outbox}/tenure-blocks-*.geojson")
+    search, s_path = load(
+        args.search,
+        f"{cfg.paths.outbox}/{where}_run-*/1-resolved/search-areas.geojson",
+        f"{cfg.paths.outbox}/search-areas-*.geojson")
     if not (tenure or search):
         _log("nothing to submit. Run `harp run` first.")
         return 1
@@ -290,7 +305,8 @@ def cmd_detect(cfg, args) -> int:
         feats, raw, summary = detection_api.run(
             union_path, start, end, cfg.paths.outbox,
             base=args.api or detection_api.DEFAULT_BASE,
-            token=args.token or "", log=_log)
+            token=args.token or "", log=_log,
+            max_mb=detection_api.limit_from(cfg))
     except detection_api.DetectionError as exc:
         _log("")
         _log(str(exc))
@@ -328,13 +344,16 @@ def cmd_enrich(cfg, args) -> int:
 
     start = end = None
     if args.month:
-        try:
-            y, m = (int(x) for x in args.month.split("-")[:2])
-            start = date(y, m, 1)
-            end = date(y + (m == 12), (m % 12) + 1, 1) - timedelta(days=1)
-        except (ValueError, TypeError):
+        # The run's own window - the month and the two before it. Taking the
+        # month alone threw away every detection from the earlier part of the
+        # window the submission had asked for: 493 of 1,023 in one case.
+        lag = int(((getattr(cfg, "sources", None) or {}).get("detection")
+                   or {}).get("lag_months", run_stage.LAG_MONTHS))
+        w_start, w_end = run_stage._window(args.month, lag)
+        if not w_start:
             _log("--month wants YYYY-MM")
             return 1
+        start, end = date.fromisoformat(w_start), date.fromisoformat(w_end)
     if args.since:
         start = date.fromisoformat(args.since)
     if args.until:
@@ -342,18 +361,27 @@ def cmd_enrich(cfg, args) -> int:
     if start or end:
         _log(f"window: {start or 'any'} to {end or 'any'}")
 
-    def load(pattern, default):
-        path = _latest(pattern or default)
+    def load(pattern, *defaults):
+        # A run writes into its own folder. The flat names are the older
+        # layout; without the run folders this said "none found" for every
+        # area and joined a month's detections to nothing.
+        path = ""
+        for candidate in ([pattern] if pattern else list(defaults)):
+            path = _latest(candidate)
+            if path:
+                break
         if not path:
             return [], ""
         with open(path, encoding="utf-8") as fh:
             return (json.load(fh).get("features") or []), path
 
-    tenure, t_path = load(args.tenure,
+    where = args.month or "*"
+    run_dir = f"{cfg.paths.outbox}/{where}_run-*/1-resolved"
+    tenure, t_path = load(args.tenure, f"{run_dir}/tenure-blocks.geojson",
                           f"{cfg.paths.outbox}/tenure-blocks-*.geojson")
-    search, s_path = load(args.search,
+    search, s_path = load(args.search, f"{run_dir}/search-areas.geojson",
                           f"{cfg.paths.outbox}/search-areas-*.geojson")
-    harvest, h_path = load(args.harvest,
+    harvest, h_path = load(args.harvest, f"{run_dir}/harvest-areas.geojson",
                            f"{cfg.paths.outbox}/harvest-areas-*.geojson")
     for label, n, path in (("harvest areas", len(harvest), h_path),
                            ("tenure blocks", len(tenure), t_path),
@@ -362,6 +390,19 @@ def cmd_enrich(cfg, args) -> int:
                                    "  (none found)"))
     _log("")
 
+    # The run ranks candidate producers by what each delivered that month.
+    # That comes from the delivery record, which is not in scope here, so a
+    # detection inside several suppliers' areas is named by whichever came
+    # first rather than by tonnage. Said plainly rather than left to be
+    # noticed.
+    _log("candidate producers cannot be ranked here - the delivery record is "
+         "not in scope for this command.")
+    _log("  Where several suppliers' areas hold one detection, the name is "
+         "arbitrary. Every candidate is still listed, and every supplier can "
+         "still reach the plot.")
+    _log("  `harp run --month {}` produces a ranked month.".format(
+        args.month or "YYYY-MM"))
+    _log("")
     b_prime, c_prime, report = detect.enrich(tenure, search, detections,
                                              start, end, log=_log)
     merged = detect.merge(harvest, b_prime, c_prime)
@@ -762,6 +803,12 @@ def cmd_library(cfg, args) -> int:
     return 1
 
 
+# The walkback's helpers live in lots.py, shared with the desktop window.
+_lot_reaches = lots_stage.lot_reaches
+_months_before = lots_stage.months_before
+_species_match = lots_stage.species_match
+
+
 def cmd_lot(cfg, args) -> int:
     """From a production lot back to the deliveries that fed it."""
     lot_path, deliveries = args.lots, args.deliveries
@@ -776,16 +823,33 @@ def cmd_lot(cfg, args) -> int:
             _log("  a lot list is recognised by a 'Lot ID' column")
             return 1
         lot_path = found
-        deliveries = deliveries or run_stage._first(sorted_items,
-                                                    "delivery_record")
-        _log(f"lot list     {os.path.basename(lot_path)}")
-        _log(f"deliveries   {os.path.basename(deliveries) if deliveries else '(none found)'}")
-        _log("")
-    if not deliveries:
-        _log("--deliveries wants the load summary, or give the drop folder "
-             "and it will be found")
+        drop_deliveries = run_stage._first(sorted_items, "delivery_record")
+    else:
+        drop_deliveries = ""
+
+    # Which deliveries to walk back through: a file named on the command
+    # line, then the intake library, then the drop's own record.
+    #
+    # The library comes before the drop's record because a lot that reaches
+    # back past the start of its month needs the months before, and one
+    # month's file cannot supply them. This used to demand a single file
+    # before anything else, which left the library unreachable - every
+    # walkback ran through one month however far back it needed to go.
+    intake = str(getattr(cfg.paths, "intake", "") or "")
+    use_intake = (not deliveries and bool(intake)
+                  and os.path.isdir(intake))
+    if not deliveries and not use_intake:
+        deliveries = drop_deliveries
+    if not deliveries and not use_intake:
+        _log("no deliveries to walk back through - name a delivery record "
+             "with --deliveries, set paths.intake, or give a drop folder "
+             "that holds one")
         return 1
-    args.lots, args.deliveries = lot_path, deliveries
+    _log(f"lot list     {os.path.basename(lot_path)}")
+    _log("deliveries   " + ("the intake library, " + intake if use_intake
+                            else os.path.basename(deliveries)))
+    _log("")
+    args.lots, args.deliveries = lot_path, (deliveries or "")
 
     f = lots_stage.factors(cfg)
     _log("conversion factors:")
@@ -814,26 +878,12 @@ def cmd_lot(cfg, args) -> int:
 
     _log("")
     try:
-        if args.deliveries:
-            # One file, named. Still supported: a lot that sits entirely
-            # within one month needs nothing else.
-            deliveries = lots_stage.read_deliveries(args.deliveries, log=_log)
-        else:
-            # The intake library. Walking back from when a lot finished can
-            # reach through several months of deliveries before the mass is
-            # covered, and reading one file made a large lot look short when
-            # the record simply was not there.
-            root = getattr(cfg.paths, "intake", "")
-            if not root or not os.path.isdir(root):
-                _log("no delivery record given and no intake library at "
-                     "{}".format(root or "(unset)"))
-                _log("  set paths.intake in the config, or pass "
-                     "--deliveries")
-                return 1
-            until = max((l.latest.strftime("%Y-%m") for l in all_lots),
-                        default="")
-            deliveries = lots_stage.read_intake(
-                root, until=until, submission=args.submission, log=_log)
+        # One named file, or else the intake library across as many months
+        # as the walks need - reading one file made a large lot look short
+        # when the record simply was not there. Shared with the window.
+        deliveries = lots_stage.deliveries_for(
+            all_lots, cfg, path=args.deliveries or "",
+            submission=getattr(args, "submission", "") or "", log=_log)
     except Exception as exc:
         _log(str(exc))
         return 1
@@ -891,90 +941,11 @@ def cmd_lot(cfg, args) -> int:
         return 0
 
     # ---- geometry ----------------------------------------------------
+    # Shared with the desktop window, so the two cannot drift apart again.
     opts = library_stage.settings(cfg)
-    root = args.library or opts["path"]
-    wanted = sorted({m for w in walks for m in w.months})
-    if not wanted:
-        _log("\nno months to pull geometry from")
-        return 1
-
-    _log("")
-    _log(f"pulling geometry for {len(wanted)} month(s): {', '.join(wanted)}")
-    shelf, missing = {}, []
-    for m in wanted:
-        try:
-            shelf[m] = library_stage.read_month(root, m,
-                                               opts.get("quarantine", ""),
-                                               log=_log)
-        except FileNotFoundError as exc:
-            missing.append(str(exc))
-    if missing:
-        _log("")
-        for msg in missing:
-            _log(f"  {msg}")
-        _log("")
-        _log("A lot cannot be declared from months that are not on the shelf.")
-        _log("  harp library                      to see what is there")
-        _log("  harp library build --month YYYY-MM   to prepare one")
-        return 1
-
-    written = []
-    for w in walks:
-        if not w.satisfied:
-            # Nothing is written for a lot the delivery record could not
-            # cover. A partial answer that looks complete is worse than none.
-            continue
-        feats = []
-        for m in sorted(w.months):
-            for f in shelf.get(m, []):
-                props = f.get("properties") or {}
-                sup = props.get("harp_supplier_code") \
-                    or props.get("harp_supplier")
-                # By source first. A supplier can deliver from several and
-                # only some of them fed this lot; selecting by supplier pulls
-                # in ground that had nothing to do with it. Falls back to the
-                # supplier for a month built before the source id was kept.
-                sid = str(props.get("harp_source_id") or "").strip()
-                if sid and w.sources:
-                    if sid not in w.sources:
-                        continue
-                elif sup not in w.suppliers:
-                    continue
-                if True:
-                    g = {"type": "Feature", "geometry": f.get("geometry"),
-                         "properties": {**(f.get("properties") or {}),
-                                        "harp_lot": w.lot.lot_id,
-                                        "harp_lot_month": m,
-                                        "harp_supplier_bdt": round(
-                                            w.suppliers.get(sup, 0), 1)}}
-                    feats.append(g)
-        if not feats:
-            _log(f"  {w.lot.lot_id}: no geometry for any of its suppliers")
-            continue
-        path = io.write_json(
-            f"{cfg.paths.outbox}/lot-{w.lot.lot_id}.geojson",
-            {"type": "FeatureCollection", "name": f"harp_lot_{w.lot.lot_id}",
-             "metadata": {
-                 "lot": w.lot.lot_id, "customer": w.lot.customer,
-                 "produced": [str(w.lot.earliest), str(w.lot.latest)],
-                 "pulp_adt": round(w.lot.adt, 1),
-                 "walked_back_to": str(w.reached),
-                 "months": sorted(w.months),
-                 "suppliers": len(w.suppliers),
-                 "loads": len(w.deliveries),
-                 "features": len(feats),
-                 "note": ("every harvest area for every supplier who "
-                          "delivered into this lot's walkback window. The "
-                          "chips were mixed before use, so which of these "
-                          "fed this lot cannot be narrowed further.")},
-             "features": feats})
-        written.append(path)
-        _log(f"  {w.lot.lot_id:<12}{len(feats):>7,} feature(s)  "
-             f"{len(w.suppliers)} supplier(s)")
-
-    _log("")
-    _log(f"{len(written)} lot package(s) written to {cfg.paths.outbox}")
-    return 0
+    result = lots_stage.pull_geometry(walks, cfg,
+                                      args.library or opts["path"], log=_log)
+    return 0 if result["ok"] else 1
 
 
 def cmd_forget_parcels(cfg, args) -> int:

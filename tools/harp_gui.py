@@ -110,6 +110,11 @@ class App(tk.Tk):
                                 or os.environ.get("USER") or "")
         self.lot_file = tk.StringVar(value="")
         self.deliveries_file = tk.StringVar(value="")
+        # The Lots tab reads the intake library unless this is turned off.
+        # The delivery field is filled from whatever drop was picked, which
+        # is one month; a lot reaching back past the start of that month
+        # needs the months before, and would otherwise come up short.
+        self.lots_use_intake = tk.BooleanVar(value=True)
         self.lot_filter = tk.StringVar(value="")
 
         self._build()
@@ -506,7 +511,7 @@ class App(tk.Tk):
                 ("Lot list", self.lot_file, self.pick_lots,
                  "production lots for a month"),
                 ("Deliveries", self.deliveries_file, self.pick_deliveries,
-                 "the load summary covering the period")):
+                 "one load summary - used only with the library off")):
             r = ttk.Frame(g)
             r.pack(fill="x", padx=10, pady=3)
             ttk.Label(r, text=label, width=12).pack(side="left")
@@ -524,8 +529,14 @@ class App(tk.Tk):
             if var is self.mills_file:
                 self.mills_note = ttk.Label(g, text="", foreground=MUTED)
                 self.mills_note.pack(anchor="w", padx=(140, 0))
+        ttk.Checkbutton(
+            g, text="walk back through the intake library, across as many "
+                    "months as each lot needs",
+            variable=self.lots_use_intake).pack(anchor="w", padx=10,
+                                                pady=(2, 6))
         ttk.Label(g, text="Both are filled in from the drop when you choose "
-                          "one on the first tab.",
+                          "one on the first tab. That delivery summary is one "
+                          "month, so it is used only with the library off.",
                   foreground=MUTED).pack(anchor="w", padx=10, pady=(2, 0))
         r = ttk.Frame(g)
         r.pack(fill="x", padx=10, pady=(4, 10))
@@ -1473,12 +1484,25 @@ class App(tk.Tk):
     def do_lots(self, with_geometry):
         lot_path = self.lot_file.get().strip()
         dels = self.deliveries_file.get().strip()
-        if not os.path.isfile(lot_path) or not os.path.isfile(dels):
-            messagebox.showwarning("Missing input",
-                                   "Choose a lot list and a delivery "
-                                   "summary.")
-            return
         if not self.cfg:
+            return
+        # The delivery summary is optional. Left empty, the walk reads the
+        # intake library across as many months as it needs - the same rule
+        # as `harp lot`, whose walkback this now shares.
+        intake = str(getattr(self.cfg.paths, "intake", "") or "")
+        use_intake = self.lots_use_intake.get() and os.path.isdir(intake)
+        if use_intake:
+            dels = ""
+        if not os.path.isfile(lot_path):
+            messagebox.showwarning("Missing input", "Choose a lot list.")
+            return
+        if not use_intake and not os.path.isfile(dels):
+            messagebox.showwarning(
+                "Missing input",
+                "Choose a delivery summary, or turn the intake library on"
+                + ("" if os.path.isdir(intake)
+                   else " - it is set to {}, which is not there".format(
+                       intake or "nothing")) + ".")
             return
         self.lot_tree.delete(*self.lot_tree.get_children())
         self._walks = {}
@@ -1492,7 +1516,11 @@ class App(tk.Tk):
             if want:
                 all_lots = [l for l in all_lots if l.lot_id.upper() in want]
             self.log("")
-            deliveries = lots_stage.read_deliveries(dels, log=self.log)
+            deliveries = lots_stage.deliveries_for(all_lots, self.cfg,
+                                                   path=dels, log=self.log)
+            if not deliveries:
+                self.log("no deliveries to walk back through")
+                return
 
             walks = [lots_stage.walk(l, deliveries, f) for l in all_lots]
             for w in walks:
@@ -1525,59 +1553,17 @@ class App(tk.Tk):
             if not with_geometry:
                 return
 
-            root = self.library_dir.get().strip()
-            wanted = sorted({m for w in walks for m in w.months})
-            self.log("")
-            self.log("pulling geometry for {}".format(", ".join(wanted)))
-            shelf, missing = {}, []
-            for m in wanted:
-                try:
-                    opts = library_stage.settings(self.cfg)
-                    shelf[m] = library_stage.read_month(
-                        root, m, opts.get("quarantine", ""), log=self.log)
-                except FileNotFoundError as exc:
-                    missing.append(str(exc))
-            if missing:
-                self.log("")
-                for msg in missing:
-                    self.log("  " + msg)
+            # Shared with `harp lot`. The window had a copy of its own,
+            # which matched plots by the named supplier only and so missed
+            # candidates, toll chippers' pool blocks and log-arrival plots.
+            result = lots_stage.pull_geometry(
+                walks, self.cfg, self.library_dir.get().strip(),
+                log=self.log)
+            if result["missing"]:
                 self.after(0, lambda: self.lot_note.config(
                     text="Some months are not on the shelf. A lot cannot be "
                          "declared from a month that has not been approved.",
                     foreground=BAD))
-                return
-
-            n = 0
-            for w in walks:
-                if not w.satisfied:
-                    continue
-                feats = []
-                for m in sorted(w.months):
-                    for ft in shelf.get(m, []):
-                        p = ft.get("properties") or {}
-                        sup = p.get("harp_supplier_code") or p.get(
-                            "harp_supplier")
-                        if sup in w.suppliers:
-                            feats.append({"type": "Feature",
-                                          "geometry": ft.get("geometry"),
-                                          "properties": {
-                                              **p, "harp_lot": w.lot.lot_id,
-                                              "harp_lot_month": m}})
-                if not feats:
-                    continue
-                path = io.write_json(
-                    "{}/lot-{}.geojson".format(self.cfg.paths.outbox,
-                                               w.lot.lot_id),
-                    {"type": "FeatureCollection", "features": feats,
-                     "metadata": {"lot": w.lot.lot_id,
-                                  "customer": w.lot.customer,
-                                  "months": sorted(w.months),
-                                  "suppliers": len(w.suppliers),
-                                  "features": len(feats)}})
-                self.log("  {:<12}{:>7,} feature(s)".format(w.lot.lot_id,
-                                                            len(feats)))
-                n += 1
-            self.log("\n{} package(s) written".format(n))
 
         self.run_bg(work, "walking back…")
 
