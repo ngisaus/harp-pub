@@ -231,6 +231,29 @@ def _date_note(props: dict) -> str:
 
 # ──────────────────────────────── reading ──────────────────────────────────
 
+def _juan_de_fuca_at(lon: float) -> float:
+    """The latitude of the boundary through Juan de Fuca Strait.
+
+    It is not a parallel. At the western entrance the Olympic Peninsula
+    reaches north to Cape Flattery at 48.39, so the boundary sits near 48.50;
+    by Victoria and Port Angeles it has dropped to about 48.29. A flat cutoff
+    at 48.29 declared Cape Flattery to be Canada, and eleven plots of WFP's
+    ground at Neah Bay went out as Canadian, fifteen to nineteen kilometres
+    inside Washington.
+
+    North of the returned latitude is British Columbia, south is Washington.
+    """
+    marks = [(-124.85, 48.50), (-124.40, 48.42), (-124.00, 48.35),
+             (-123.60, 48.30), (-123.20, 48.29)]
+    if lon <= marks[0][0]:
+        return marks[0][1]
+    for (a_lon, a_lat), (b_lon, b_lat) in zip(marks, marks[1:]):
+        if lon <= b_lon:
+            f = (lon - a_lon) / (b_lon - a_lon)
+            return a_lat + f * (b_lat - a_lat)
+    return marks[-1][1]
+
+
 def _panhandle_at(lat: float) -> float:
     """The longitude of the Alaska-BC boundary at this latitude.
 
@@ -272,10 +295,10 @@ def _jurisdiction(geom) -> str:
         return "YT" if lon < -123 else "NT"
     if lat >= 49:
         return "BC" if lon <= -114 else "AB"
-    if lat >= 48.29 and lon <= -123.2:
-        # Vancouver Island reaches down to about 48.3 N, and the boundary runs
-        # along the middle of Juan de Fuca Strait beneath it. The 49th parallel
-        # alone put Mosaic's blocks near Port Renfrew in Washington.
+    if lon <= -123.2 and lat >= _juan_de_fuca_at(lon):
+        # Vancouver Island reaches below the 49th parallel, and the boundary
+        # runs along Juan de Fuca Strait beneath it. The 49th alone put
+        # Mosaic's blocks near Port Renfrew in Washington.
         return "BC"
     if lat >= 45.5:
         return "WA" if lon <= -117 else "ID"

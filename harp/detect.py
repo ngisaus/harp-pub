@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
 from collections import Counter
 from datetime import date, datetime
@@ -608,6 +609,9 @@ def merge(harvest: list[dict], b_prime: list[dict],
         except ImportError:
             pass
 
+    built = _drop_built_up(kept, log=log)
+    kept = [f for f in kept if id(f) not in built]
+
     out.extend(kept)
     if dropped and log:
         log("  {:,} weaker attribution(s) dropped - a detection inside a "
@@ -618,6 +622,93 @@ def merge(harvest: list[dict], b_prime: list[dict],
             "declared - the same harvest, already in the month at the "
             "producer's word".format(inside))
     return out
+
+
+BUILT_UP_FILE = "built_up_areas.geojson"
+_BUILT_UP: list = []
+
+
+def built_up_areas(path: str = "", log=print) -> list:
+    """The built-up land a harvest cannot be in, read once.
+
+    StatCan's population centres of ten square kilometres and over, and the
+    Census Bureau's urban areas, clipped to the northwest and merged. Read
+    from harp/reference unless a path is given.
+    """
+    global _BUILT_UP
+    if _BUILT_UP:
+        return _BUILT_UP
+    if not path:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "reference", BUILT_UP_FILE)
+    if not os.path.isfile(path):
+        return []
+    try:
+        from shapely.geometry import shape
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        _BUILT_UP = [(f.get("properties", {}).get("name", ""),
+                      shape(f["geometry"]))
+                     for f in data.get("features", [])
+                     if f.get("geometry")]
+    except Exception as exc:
+        if log:
+            log("  could not read the built-up areas: {}".format(
+                str(exc)[:70]))
+        return []
+    return _BUILT_UP
+
+
+def _drop_built_up(features: list, log=print) -> set:
+    """Detections whose ground is a town rather than a forest.
+
+    A change detection inside a broad search area finds any disturbance, and
+    a subdivision being cleared reads much like a cut block. One lot carried
+    thirty plots in metro Vancouver that way, five of them on the flat in
+    Richmond and Surrey.
+
+    Only detections. A registered cut block or a producer's own declared area
+    that happens to sit inside a town boundary stays: that is somebody's
+    tenure and their word for it, and a census layer does not overrule it.
+    """
+    areas = built_up_areas(log=log)
+    if not areas:
+        return set()
+    try:
+        from shapely.geometry import shape
+        from shapely.strtree import STRtree
+    except ImportError:
+        return set()
+
+    shapes = [g for _, g in areas]
+    tree = STRtree(shapes)
+    drop, where = set(), []
+    for f in features:
+        props = f.get("properties") or {}
+        # A detection, not a block somebody declared.
+        if str(props.get("harp_geometry_kind") or "") != "detected_block" \
+                and str(props.get("harp_tier") or "") not in ("P1c", "P2b",
+                                                              "P3b"):
+            continue
+        try:
+            g = shape(f["geometry"])
+            point = g if g.geom_type == "Point" else g.representative_point()
+        except Exception:
+            continue
+        for i in tree.query(point):
+            if shapes[int(i)].contains(point):
+                drop.add(id(f))
+                where.append(areas[int(i)][0])
+                break
+    if drop and log:
+        counted = {}
+        for name in where:
+            counted[name] = counted.get(name, 0) + 1
+        top = sorted(counted.items(), key=lambda kv: -kv[1])[:4]
+        log("  {:,} detection(s) dropped as built-up land - a clearing "
+            "inside a town is not a harvest ({})".format(
+                len(drop), ", ".join("{} {}".format(n, c) for n, c in top)))
+    return drop
 
 
 def _geom_key(geom) -> str:

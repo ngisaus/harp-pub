@@ -102,7 +102,10 @@ DOCUMENT_SIGNATURES = [
 ]
 
 # Anything with one of these extensions is worth opening
-READABLE = (".xlsx", ".xlsm", ".csv", ".geojson", ".json")
+READABLE = (".xlsx", ".xlsm", ".csv", ".geojson", ".json", ".pdf")
+# .pdf is here for the mill's lot details sheets, which carry no column names
+# for the signature table to read. Without it they are skipped before
+# classify ever sees them, and a provenance run reports no sheets at all.
 
 
 @dataclass
@@ -174,6 +177,18 @@ def classify(path: str) -> Item:
     cols, sheet, rows = _columns(path)
     item = Item(path=path, columns=cols, sheet=sheet, rows=rows)
     if not cols:
+        # Asked before giving up, because a lot details sheet is a PDF and has
+        # no column names for the signature table to read.
+        try:
+            from . import lot_details
+            if lot_details.looks_like(path):
+                item.kind = "lot_details"
+                item.note = ("the mill's own record of one lot - the weights "
+                             "as shipped, the bales and units, and the "
+                             "furnish as the lab measured it.")
+                return item
+        except Exception:
+            pass
         item.note = "could not read this file"
         return item
     upper = {c.upper() for c in cols}
@@ -192,6 +207,29 @@ def classify(path: str) -> Item:
         item.kind = kind
         item.note = note
         return item
+
+    # Nothing matched on the first row of column names. Before giving up, ask
+    # the log delivery reader, which looks further in: a scale return arrives
+    # as four stacked tables in one file, and TIMBER_MARK sits in the second
+    # of them, so the first row alone never shows it.
+    #
+    # August arrived as the client exports it - four raw boom files and a
+    # LOADS export - where earlier months had carried a Log_Marks CSV made
+    # from them by hand. All five landed as unknown, and the month would have
+    # built with no log deliveries at all: no marks arriving, no boom routed
+    # to a sort yard, no mill-scaled species. July placed 1,183 plots that
+    # way. It would not have failed; it would have come out quietly thinner.
+    try:
+        from . import log_deliveries
+        if log_deliveries.looks_like(path):
+            item.kind = "log_delivery"
+            item.note = ("a log delivery record, read as the client exports "
+                         "it - which timber marks arrived and when.")
+            return item
+    except Exception:
+        # A reader that cannot make up its mind leaves the file unknown,
+        # which is what it was going to be anyway.
+        pass
 
     item.note = "no signature matched - columns: " + ", ".join(cols[:12])
     return item

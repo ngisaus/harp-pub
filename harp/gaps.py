@@ -96,6 +96,23 @@ def settings(cfg) -> dict:
         # Above this share of features, estimating is no longer filling gaps -
         # it is covering for something that went wrong earlier.
         "warn_above": float(g.get("warn_above", 0.15)),
+        # A registered block with no end date is dated from when its mark
+        # arrived. See from_arrival.
+        "from_arrival": g.get("from_arrival", True),
+        # The end of a harvest whose start is known, as a percentile of how
+        # long the register's own dated harvests ran. The median: the spread
+        # is wide - 0 to 1,022 days across the library - and the mean is
+        # dragged up by a handful of multi-year permits.
+        "open_pct": float(g.get("open_pct", 0.50)),
+        # The start of a harvest where neither date is known. A higher
+        # percentile, because those blocks are the ones detection missed,
+        # which means they were cut long enough ago to be untypical. A wider
+        # window is likelier to contain the truth, and a wide window that
+        # still postdates the EUDR cutoff costs nothing.
+        "unknown_pct": float(g.get("unknown_pct", 0.90)),
+        # Below this many dated blocks a month uses the whole library's
+        # figure instead of its own.
+        "own_month_floor": int(g.get("own_month_floor", 30)),
     }
 
 
@@ -282,6 +299,148 @@ def fill_dates(features: list[dict], k: int, max_km: float,
 
 # ─────────────────────────────── species ───────────────────────────────────
 
+def _days(a: str, b: str):
+    """Days from a to b, or None if either is missing or they run backwards."""
+    from datetime import date
+    try:
+        x = date.fromisoformat(_iso(a)[:10])
+        y = date.fromisoformat(_iso(b)[:10])
+    except ValueError:
+        return None
+    return (y - x).days if y >= x else None
+
+
+def harvest_durations(features: list[dict]) -> list:
+    """How long the register's own dated harvests ran, in days.
+
+    Only blocks the register dated at both ends: a producer's declaration is
+    a different kind of statement, and a detection-bracketed date is sixty
+    days wide by construction and would say nothing.
+    """
+    out = []
+    for f in features:
+        p = f.get("properties") or {}
+        if "register" not in str(p.get("harp_harvest_basis") or "").lower():
+            continue
+        # Not one we placed ourselves. An estimated end says "register" in
+        # its basis too, and counting it would measure the run against dates
+        # derived from the run - the figure would drift toward itself every
+        # time a month was rebuilt.
+        if "dates" in str(p.get("harp_estimated") or ""):
+            continue
+        n = _days(p.get("HarvestStartDate"), p.get("HarvestEndDate"))
+        if n is not None:
+            out.append(n)
+    return sorted(out)
+
+
+def at_percentile(values: list, pct: float):
+    """The value at a percentile of a sorted list, or None if it is empty."""
+    if not values:
+        return None
+    i = min(len(values) - 1, max(0, int(round(pct * (len(values) - 1)))))
+    return values[i]
+
+
+def from_arrival(features: list[dict], arrivals: dict, opts: dict,
+                 pooled: list | None = None, log=print) -> int:
+    """Date a registered block from when its mark arrived at the mill.
+
+    A P1a block exists because a mark arrived on a delivery, so the arrival
+    is evidence rather than inference: the wood was cut by then. Two cases,
+    and both can only err late - a harvest cannot have finished after its
+    logs reached the mill.
+
+    A block with a start and no end is a harvest the register never closed
+    out. The end is put at the start plus the median run, and never later
+    than the arrival.
+
+    A block with neither date is one the register never dated and detection
+    never saw, usually because it was cut before the window. The end is the
+    arrival itself and the start is set back by a wider percentile.
+
+    Both are marked estimated and say how they were placed. The alternative
+    is a plot that goes to a customer with an open-ended harvest, which is
+    not more honest - only emptier.
+    """
+    if not opts.get("from_arrival", True):
+        return 0
+    own = harvest_durations(features)
+    floor = int(opts.get("own_month_floor", 30))
+    source, thin = "this month", False
+    if len(own) < floor:
+        if pooled:
+            own, source = sorted(pooled), "the library"
+        else:
+            # Used anyway - a run measured from sixteen harvests is a weaker
+            # figure than one measured from three hundred, but it is still
+            # measured, and the alternative is leaving the block open-ended.
+            thin = True
+    if not own:
+        log("  no dated register harvest to measure a run from - blocks with "
+            "no end date are left as they are")
+        return 0
+
+    open_days = at_percentile(own, float(opts.get("open_pct", 0.50)))
+    wide_days = at_percentile(own, float(opts.get("unknown_pct", 0.90)))
+    log("  {:,} dated register harvest(s) in {}: {} days at the median, "
+        "{} at the 90th".format(len(own), source, open_days, wide_days))
+    if thin:
+        log("    fewer than {} to measure from, so this month's own figure "
+            "is used - a narrower sample than the rule asks for".format(floor))
+
+    from datetime import date, timedelta
+    closed = opened = 0
+    for f in features:
+        p = f.get("properties") or {}
+        if str(p.get("harp_tier") or "") != "P1a":
+            continue
+        if _iso(p.get("HarvestEndDate")):
+            continue
+        mark = str(p.get("harp_timber_mark") or "").strip().upper()
+        arrived = _iso(arrivals.get(mark, ""))
+        if not arrived:
+            continue
+        try:
+            arrived_on = date.fromisoformat(arrived[:10])
+        except ValueError:
+            continue
+        start = _iso(p.get("HarvestStartDate"))
+        if start:
+            try:
+                began = date.fromisoformat(start[:10])
+            except ValueError:
+                continue
+            # Never past the arrival: the logs were at the mill by then.
+            ends = min(began + timedelta(days=open_days), arrived_on)
+            if ends < began:
+                ends = began
+            p["HarvestEndDate"] = ends.isoformat()
+            p["harp_harvest_basis"] = (
+                "the register recorded the start and no end; the end is put "
+                "{} days later, the median run, and no later than the mark's "
+                "arrival on {}".format(open_days, arrived_on.isoformat()))
+            closed += 1
+        else:
+            p["HarvestEndDate"] = arrived_on.isoformat()
+            p["HarvestStartDate"] = (
+                arrived_on - timedelta(days=wide_days)).isoformat()
+            p["harp_harvest_basis"] = (
+                "the register held no dates and no harvest was observed in "
+                "this window; the harvest is placed at the mark's arrival on "
+                "{}, reaching back {} days".format(arrived_on.isoformat(),
+                                                   wide_days))
+            opened += 1
+        _mark(p, "dates")
+    if closed:
+        log("  {:,} block(s) had a start and no end - closed at the median "
+            "run".format(closed))
+    if opened:
+        log("  {:,} block(s) had neither - placed from when the mark "
+            "arrived".format(opened))
+    return closed + opened
+
+
 def blend(mixes: list) -> tuple:
     """Several compositions as one, weighted by how near each came from."""
     weighted = {}
@@ -390,7 +549,8 @@ def fill_species(features: list[dict], k: int, max_km: float,
 
 # ──────────────────────────────── the stage ────────────────────────────────
 
-def apply(features: list[dict], cfg, log=print) -> tuple:
+def apply(features: list[dict], cfg, arrivals: dict | None = None,
+          pooled: list | None = None, log=print) -> tuple:
     """Fill whatever the earlier stages could not answer."""
     opts = settings(cfg)
     if not opts["enabled"]:
@@ -413,6 +573,11 @@ def apply(features: list[dict], cfg, log=print) -> tuple:
         log("dates")
         report["dates"] = fill_dates(features, opts["neighbours"],
                                      opts["max_km"], log=log)
+        # After the neighbours, because a block with a neighbour's date needs
+        # nothing from its arrival; before the count below, so these show as
+        # estimated like everything else.
+        report["from_arrival"] = from_arrival(features, arrivals or {}, opts,
+                                              pooled=pooled, log=log)
     if opts["species"]:
         log("")
         log("species")

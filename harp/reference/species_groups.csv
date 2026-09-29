@@ -1,0 +1,30 @@
+key,kind,pulp_group,note
+FI,code,DFIR,Douglas-fir
+SPF,code,DFIR,spruce-pine-fir - the mill's mixed softwood pile
+SP,code,DFIR,spruce
+LO,code,DFIR,lodgepole pine
+PI,code,DFIR,pine
+WH,code,DFIR,whitewood - its own pile at the mill but mixed into fir; still Tsuga for its HS code
+AL,code,DFIR,red alder - a hardwood the mill puts in the fir mix
+HE,code,HEMBAL,western hemlock
+BA,code,HEMBAL,balsam - amabilis fir
+HB,code,HEMBAL,hemlock-balsam
+CE,code,RCEDAR,western redcedar
+MIXED CE,code,RCEDAR,red cedar mix
+CY,code,RCEDAR,cypress - yellow-cedar
+Pseudotsuga,genus,DFIR,Douglas-fir
+Picea,genus,DFIR,spruce
+Pinus,genus,DFIR,pine
+Larix,genus,DFIR,larch
+Alnus,genus,DFIR,alder
+Tsuga,genus,HEMBAL,hemlock
+Abies,genus,HEMBAL,the true firs are balsam - not Douglas-fir
+Thuja,genus,RCEDAR,western redcedar
+Chamaecyparis,genus,RCEDAR,yellow-cedar
+Callitropsis,genus,RCEDAR,yellow-cedar under its newer genus
+Calocedrus,genus,RCEDAR,incense-cedar
+cedar,name,RCEDAR,a producer's name with no genus
+cypress,name,RCEDAR,a producer's name with no genus
+hemlock,name,HEMBAL,a producer's name with no genus
+balsam,name,HEMBAL,a producer's name with no genus
+*,default,DFIR,anything not above - the fir pile is where the mill puts the mix

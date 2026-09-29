@@ -916,8 +916,8 @@ def cmd_lot(cfg, args) -> int:
         })
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    path = io.write_csv_dicts(f"{cfg.paths.outbox}/lot-walkback-{stamp}.csv",
-                              rows)
+    path = io.write_csv_dicts(
+        f"{cfg.paths.outbox}/lots/lot-walkback-{stamp}.csv", rows)
 
     short = [w for w in walks if not w.satisfied]
     spanning = [w for w in walks if len(w.months) > 1]
@@ -943,9 +943,68 @@ def cmd_lot(cfg, args) -> int:
     # ---- geometry ----------------------------------------------------
     # Shared with the desktop window, so the two cannot drift apart again.
     opts = library_stage.settings(cfg)
+    profile, sheets = {}, {}
+    if getattr(args, "provenance", False):
+        from harp import provenance
+        profile = provenance.load_profile(
+            args.profile or _provenance_profile(cfg), log=_log)
+        sheets = _lot_details(cfg, log=_log)
+        _log("  {} lot details sheet(s) in the intake".format(len(sheets)))
     result = lots_stage.pull_geometry(walks, cfg,
-                                      args.library or opts["path"], log=_log)
+                                      args.library or opts["path"],
+                                      provenance_profile=profile,
+                                      details=sheets,
+                                      want_provenance=getattr(
+                                          args, "provenance", False),
+                                      log=_log)
     return 0 if result["ok"] else 1
+
+
+def _provenance_profile(cfg) -> str:
+    """Where the fixed parts live, if nobody says otherwise."""
+    registry = str(getattr(getattr(cfg, "paths", None), "registry", "")
+                   or "data/registry")
+    beside = os.path.join(registry, "provenance.yaml")
+    if os.path.isfile(beside):
+        return beside
+    # The one packaged with harp, so a fresh checkout has something to read.
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "reference", "provenance.yaml")
+
+
+def _lot_details(cfg, log=print) -> dict:
+    """Every lot details sheet in the intake, by lot id.
+
+    Read across all months rather than the lot's own, because a sheet is
+    filed where it arrived and a lot made in June can be shipped in August.
+    """
+    from harp import lot_details, package
+    root = str(getattr(getattr(cfg, "paths", None), "intake", "") or "")
+    out: dict = {}
+    if not lot_details.available():
+        # Said plainly. Without it every sheet in the intake is invisible,
+        # and the records come out without the mill's own numbers - which
+        # looks like the sheets are missing rather than the reader.
+        log("  pdfplumber is not installed, so no lot details sheet can be "
+            "read - the records will carry no disposition, weights, bales or "
+            "measured furnish")
+        log("    pip install pdfplumber")
+        return out
+    if not os.path.isdir(root):
+        return out
+    for month in sorted(os.listdir(root)):
+        folder = os.path.join(root, month)
+        if not os.path.isdir(folder):
+            continue
+        for sub in sorted(os.listdir(folder)):
+            drop = os.path.join(folder, sub)
+            if not os.path.isdir(drop):
+                continue
+            for item in package.sort_package(drop).get("lot_details", []):
+                got = lot_details.read(item.path, log=log)
+                if got.get("lot_id"):
+                    out[str(got["lot_id"]).strip().upper()] = got
+    return out
 
 
 def cmd_forget_parcels(cfg, args) -> int:
@@ -1600,6 +1659,15 @@ search areas nobody can declare.
     lt.add_argument("--lot", help="one lot id, or several comma separated")
     lt.add_argument("--library", metavar="DIR",
                     help="the shelf, if not the configured one")
+    lt.add_argument("--provenance", action="store_true",
+                    help="head the package with a provenance record - the "
+                         "lot, the product, what it is made of, and how the "
+                         "areas were arrived at. Reads the mill's lot details "
+                         "sheet from the drop where there is one, and the "
+                         "fixed parts from the profile.")
+    lt.add_argument("--profile", metavar="YAML",
+                    help="the provenance profile, if not "
+                         "data/registry/provenance.yaml")
     lt.add_argument("--dry-run", action="store_true",
                     help="the mass walkback only, without pulling geometry")
     lt.set_defaults(fn=cmd_lot)

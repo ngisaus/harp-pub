@@ -1154,7 +1154,11 @@ def test_a_country_already_written_is_not_read_as_stated():
 
 def test_vancouver_island_and_the_alaska_panhandle():
     """The 49th parallel alone put Mosaic's blocks near Port Renfrew in
-    Washington, and Viking Lumber's ground at Klawock in British Columbia."""
+    Washington, and Viking Lumber's ground at Klawock in British Columbia.
+
+    The strait is not a parallel either: a flat cutoff at 48.29 declared Cape
+    Flattery to be Canada, and eleven plots of WFP's ground at Neah Bay went
+    out as Canadian from fifteen to nineteen kilometres inside Washington."""
     from harp.sources.producer_geodata import _jurisdiction
 
     def at(lon, lat):
@@ -1165,6 +1169,12 @@ def test_vancouver_island_and_the_alaska_panhandle():
             (-123.37, 48.43, "BC"),    # Victoria
             (-123.43, 48.12, "WA"),    # Port Angeles, across the strait
             (-123.07, 48.53, "WA"),    # San Juan Island
+            (-124.61, 48.37, "WA"),    # Neah Bay - the Olympic Peninsula
+            (-124.72, 48.38, "WA"),    # Cape Flattery
+            (-124.27, 48.25, "WA"),    # Clallam Bay
+            (-124.75, 48.62, "BC"),    # Carmanah Point, across the strait
+            (-124.05, 48.42, "BC"),    # Jordan River
+            (-123.73, 48.37, "BC"),    # Sooke
             (-133.10, 55.55, "AK"),    # Klawock - Viking Lumber
             (-131.65, 55.34, "AK"),    # Ketchikan
             (-134.42, 58.30, "AK"),    # Juneau
@@ -1238,6 +1248,773 @@ def test_a_detection_inside_a_declared_area_is_dropped():
     assert [-124.99, 50.01] not in geoms      # the duplicate is gone
     assert [-124.91, 50.09] in geoms          # the partial one is kept
     assert [-123.0, 49.0] in geoms
+
+
+# ──────────────── validation as it is configured to run ────────────────────
+
+def test_the_cleaning_options_are_ones_the_cleaner_accepts():
+    """A typo here fails a month mid-cycle, after the detection has been paid
+    for."""
+    import ast
+    import os
+    from harp import config, library
+    try:
+        import eudr_clean
+    except ImportError:
+        import pytest
+        pytest.skip("eudr_clean not installed")
+    src = os.path.join(os.path.dirname(os.path.abspath(eudr_clean.__file__)),
+                       "core.py")
+    sig = next(n for n in ast.walk(ast.parse(open(src, encoding="utf-8").read()))
+               if isinstance(n, ast.FunctionDef) and n.name == "clean_file")
+    accepted = {a.arg for a in sig.args.args} | {a.arg
+                                                 for a in sig.args.kwonlyargs}
+    for name in ("harmac-dev", "harmac-prd"):
+        opts = library.settings(config.load(name))
+        assert not [k for k in opts["clean"] if k not in accepted], name
+
+
+def test_a_suppressed_finding_is_held_not_hidden():
+    """Held findings are reported and do not send a month to quarantine. A
+    suppressed finding nobody sees is a rule quietly turned off."""
+    from harp import library
+    findings = [{"error_code": "2.1.2", "error_type": "Required"},
+                {"error_code": "1.1.16", "error_type": "Required"},
+                {"error_code": "1.2.4", "error_type": "Recommended"}]
+    req, rec, held = library._split_findings(findings, ("2.1.2",))
+    assert [f["error_code"] for f in req] == ["1.1.16"]
+    assert [f["error_code"] for f in held] == ["2.1.2"]
+    assert [f["error_code"] for f in rec] == ["1.2.4"]
+    # nothing suppressed: everything required is enforced
+    req, _rec, held = library._split_findings(findings, ())
+    assert len(req) == 2 and not held
+
+
+def test_the_country_is_not_fixed_to_one_for_the_whole_submission():
+    """country_iso2 is a fallback. Fixed at CA it declared every Washington
+    plot Canadian; each plot's own ProducerCountry wins."""
+    from harp import config, library
+    for name in ("harmac-dev", "harmac-prd"):
+        assert library.settings(config.load(name))["country_iso2"] is None
+
+
+def test_geometry_from_shapely_reaches_the_cleaner_as_json_types():
+    """Shapely hands back tuples. Written to a file the difference vanishes;
+    handed over in memory the cleaner refuses it - "'coordinates' must be a
+    list, got tuple" - which only showed once HARP began cleaning a month
+    itself."""
+    import json
+    from harp.library import _as_json_types
+    coll = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"n": 1},
+         "geometry": {"type": "Polygon",
+                      "coordinates": (((-125.0, 50.0), (-124.9, 50.0),
+                                       (-124.9, 50.1), (-125.0, 50.0)),)}}]}
+    out = _as_json_types(coll)
+    c = out["features"][0]["geometry"]["coordinates"]
+    assert isinstance(c, list) and isinstance(c[0], list)
+    assert isinstance(c[0][0], list)
+    json.dumps(out)
+    # anything already right is unharmed
+    assert _as_json_types({"x": [1, 2, {"y": (3, 4)}]}) == {
+        "x": [1, 2, {"y": [3, 4]}]}
+
+
+def test_the_month_is_converted_before_the_first_validation():
+    """The validator reads a tuple as "invalid geometry type" (1.2.1). Those
+    are real findings against geometry nobody can find anything wrong with,
+    because writing the month to a file turns every tuple into an array - so
+    the file on disk looks fine and the log does not."""
+    from shapely.geometry import Polygon, mapping
+    from harp.library import _as_json_types
+    side = 0.0018
+    g = mapping(Polygon([(-125, 50), (-125 + side, 50),
+                         (-125 + side, 50 + side), (-125, 50 + side)]))
+    assert isinstance(g["coordinates"], tuple)          # as shapely hands it
+    feat = {"type": "Feature", "properties": {"ProductionPlace": "X"},
+            "geometry": g}
+    out = _as_json_types([feat])[0]["geometry"]["coordinates"]
+    assert isinstance(out, list)
+    assert isinstance(out[0], list) and isinstance(out[0][0], list)
+
+
+def test_the_cleaners_own_output_is_converted_too():
+    """The cleaner builds geometry through shapely as well - every polygon it
+    converts to a point comes back as a tuple. Left alone, the next pass
+    reports them all as invalid point shapes and cleans the whole month again:
+    February took three passes instead of one, each stripping vertices it did
+    not need to."""
+    import json
+    from harp.library import _as_json_types
+    try:
+        from eudr_clean import clean_file
+    except ImportError:
+        import pytest
+        pytest.skip("eudr_clean not installed")
+    side = 0.0018                                   # about 2.6 ha
+    coll = {"type": "FeatureCollection", "features": [
+        {"type": "Feature",
+         "properties": {"ProductionPlace": "X", "Area": 3.0,
+                        "ProducerName": "Y", "ProducerCountry": "CA"},
+         "geometry": {"type": "Polygon", "coordinates": [[
+             [-125.0, 50.0], [-125.0 + side, 50.0],
+             [-125.0 + side, 50.0 + side], [-125.0, 50.0 + side],
+             [-125.0, 50.0]]]}}]}
+    out = clean_file(_as_json_types(coll), hole_mode="fill",
+                     convert_small_polygons=True, verbose=False)
+    kept = _as_json_types(out["valid_features"])
+    g = kept[0]["geometry"]
+    assert g["type"] == "Point"
+    assert isinstance(g["coordinates"], list)
+    json.dumps(kept)
+
+
+# ───────────────────── staging and promoting a month ───────────────────────
+
+def _pending(tmp_path, *files):
+    import json
+    import os
+    root = str(tmp_path)
+    m = os.path.join(root, "pending", "2026-01")
+    os.makedirs(m, exist_ok=True)
+    for name, marker in files:
+        with open(os.path.join(m, name), "w", encoding="utf-8") as fh:
+            json.dump({"type": "FeatureCollection",
+                       "features": [{"id": marker}]}, fh)
+    with open(os.path.join(m, "manifest.json"), "w", encoding="utf-8") as fh:
+        json.dump({"state": "pending"}, fh)
+    return root
+
+
+def test_the_validated_file_is_the_one_shelved(tmp_path):
+    """A rerun left last week's UNVALIDATED file beside this week's validated
+    one. "-UNVALIDATED" sorts before "-pending", so taking the first match
+    shelved the unchecked month and left the good one behind."""
+    import json
+    import os
+    from harp import library
+    root = _pending(tmp_path,
+                    ("harvest-2026-01-pending-UNVALIDATED.geojson", "STALE"),
+                    ("harvest-2026-01-pending.geojson", "GOOD"))
+    dest = library.promote(root, "2026-01", who="test",
+                           log=lambda *_a: None)
+    assert sorted(os.listdir(dest)) == ["harvest-2026-01.geojson",
+                                        "manifest.json"]
+    with open(os.path.join(dest, "harvest-2026-01.geojson"),
+              encoding="utf-8") as fh:
+        assert json.load(fh)["features"][0]["id"] == "GOOD"
+
+
+def test_a_genuinely_unvalidated_month_is_still_refused(tmp_path):
+    import pytest
+    from harp import library
+    root = _pending(tmp_path,
+                    ("harvest-2026-01-pending-UNVALIDATED.geojson", "STALE"))
+    with pytest.raises(RuntimeError):
+        library.promote(root, "2026-01", who="test", log=lambda *_a: None)
+
+
+def test_the_file_chosen_from_a_folder_is_chosen_not_stumbled_upon(tmp_path):
+    import os
+    from harp import library
+    d = str(tmp_path)
+    for name in ("harvest-2026-01-QUARANTINED.geojson",
+                 "harvest-2026-01-pending-UNVALIDATED.geojson",
+                 "harvest-2026-01-pending.geojson"):
+        open(os.path.join(d, name), "w").write("{}")
+    assert os.path.basename(library._month_file(d)) == \
+        "harvest-2026-01-pending.geojson"
+
+
+def test_the_configured_library_is_where_the_library_is():
+    """Written as ../harp-library, which resolved a level above the repo. The
+    GUI shelved eight months and the CLI could not find one of them: a lot
+    fully covered by its deliveries came back as "no month in the library"."""
+    import os
+    import yaml
+    from harp import config, library
+    here = os.path.dirname(os.path.dirname(os.path.abspath(library.__file__)))
+    for name in ("harmac-dev", "harmac-prd"):
+        raw = yaml.safe_load(open(os.path.join(
+            here, "harp", "configs", name + ".yaml"), encoding="utf-8"))
+        lib = raw["sources"]["library"]
+        for key in ("path", "quarantine"):
+            # As written: a relative path that climbs out of the repo is the
+            # fault being guarded against.
+            assert not str(lib.get(key, "")).startswith(".."), (name, key)
+        # And as resolved: still inside the repo, not beside it.
+        got = str(library.settings(config.load(name))["path"])
+        assert os.path.commonpath([here, got]) == here, (name, got)
+
+
+# ───────────────────── the lot's provenance record ─────────────────────────
+
+def _sheet(tmp_path):
+    """A lot details sheet as the mill prints it - two columns of label and
+    value to a line, and a lab test table underneath."""
+    p = tmp_path / "Samwha SAMW-34 Lot Details.pdf"
+    p.write_text("not a real pdf", encoding="utf-8")
+    return str(p)
+
+
+def test_a_line_of_the_sheet_splits_on_its_labels():
+    """A value can contain spaces - "COASTAL PULP & PAPER LTD" - and a field
+    the mill left blank leaves nothing to split on at all."""
+    from harp.lot_details import _split_line
+    got = dict(_split_line(
+        "Invoice Wt. (kg) 1,010,840 Warehouse ONSAN, KOREA"))
+    assert got["invoice_kg"] == "1,010,840"
+    assert got["warehouse"] == "ONSAN, KOREA"
+    # blank on the right, as K-314 prints it
+    got = dict(_split_line("Lot No 3042087 Reserved For Dispo"))
+    assert got["lot_no"] == "3042087"
+    assert got["reserved_for_dispo"] == ""
+
+
+def test_the_measured_furnish_is_read_from_the_lab_tests():
+    from harp.lot_details import _furnish
+    lines = ["Lot Tests",
+             "Test Name Min Value Avg Value Max Value Std Dev",
+             "D Fir 70.60000 74.49000 76.40000 2.05100",
+             "Dirt 0.00000 0.85000 5.90000 1.13300",
+             "Hembal 23.00000 25.15000 29.40000 2.31300",
+             "R Cedar 0.00000 0.34000 1.10000 0.45100"]
+    assert _furnish(lines) == {"DFIR": 74.49, "HEMBAL": 25.15,
+                               "RCEDAR": 0.34}
+
+
+def test_a_field_nobody_supplied_is_left_out():
+    """A record that says less is honest; one with a blank where a customer
+    expects a vessel name is not."""
+    from harp.provenance import _clean
+    got = _clean({"lot": {"id": "K-312", "vessel": "", "bales": None},
+                  "parties": {"producer": {}},
+                  "documents": []})
+    assert got == {"lot": {"id": "K-312"}}
+
+
+def test_the_same_ground_from_several_months_is_carried_once(tmp_path,
+                                                            monkeypatch):
+    """A plot is in every month whose window it falls in, and a walkback
+    reaches back through the months either side, so the same block is met
+    several times. Keyed by month it was kept once per month: 73 of
+    SAMW-34's 241 features were the same ground under the same mark."""
+    import json
+    from datetime import datetime as dt
+    from harp import library as library_stage, lots as L
+
+    def plot(place, lon):
+        return {"type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [lon, 50.0]},
+                "properties": {"ProductionPlace": place,
+                               "harp_supplier": "CWI",
+                               "harp_delivery_suppliers": "CWI",
+                               "harp_tier": "P1a"}}
+
+    # one block filed in three months, and one only in July
+    block = plot("A2297-0001", -125.0)
+    shelf = {"2026-05": [block], "2026-06": [block],
+             "2026-07": [block, plot("A2556-0001", -124.5)]}
+    monkeypatch.setattr(library_stage, "read_month",
+                        lambda root, m, q, log=None: shelf.get(m, []))
+    monkeypatch.setattr(library_stage, "settings",
+                        lambda cfg: {"path": "shelf", "quarantine": ""})
+    monkeypatch.setattr(L, "lot_reaches",
+                        lambda props, suppliers, sources, back: ["CWI"])
+
+    class Walk:
+        def __init__(self):
+            self.lot = L.Lot(lot_id="SAMW-34", earliest=dt(2026, 7, 9),
+                             latest=dt(2026, 7, 9, 12), adt=51.5,
+                             species={"DFIR": 0.3, "HEMBAL": 0.67,
+                                      "RCEDAR": 0.03},
+                             spec_name="M10", customer="SAMWHA")
+            self.suppliers = {"CWI": 100.0}
+            self.satisfied, self.months = True, {"2026-07"}
+            self.sources, self.deliveries = set(), []
+            self.reached = self.lot.earliest
+
+    class Cfg:
+        class paths:
+            outbox = str(tmp_path)
+        sources = {}
+
+    out = L.pull_geometry([Walk()], Cfg(), root=str(tmp_path / "shelf"),
+                          log=lambda *_a: None)
+    with open(out["written"][0], encoding="utf-8") as fh:
+        feats = json.load(fh)["features"]
+    assert len(feats) == 2                       # not four
+    shared = [f for f in feats
+              if f["properties"]["ProductionPlace"] == "A2297-0001"][0]
+    # and it says which months it was reached through
+    assert shared["properties"]["harp_lot_month"] == "2026-05; 2026-06; 2026-07"
+
+
+def _lot_square(lon, lat, side, place, tier="P1a", area=None):
+    ring = [[lon, lat], [lon + side, lat], [lon + side, lat + side],
+            [lon, lat + side], [lon, lat]]
+    return {"type": "Feature",
+            "geometry": {"type": "Polygon", "coordinates": [ring]},
+            "properties": {"ProductionPlace": place, "harp_tier": tier,
+                           "Area": area if area is not None else 55.0,
+                           "harp_lot_month": "2026-07",
+                           "harp_lot_via": "CWI"}}
+
+
+def test_a_block_the_months_cleaned_differently_is_carried_once():
+    """Each month is cleaned on its own, so the same block comes back with a
+    vertex here or there removed - 95381 as 55.138 ha from July and 54.901 ha
+    from May, lying on top of one another. Numbering them would keep 110 ha of
+    package where there are 55 ha of forest."""
+    from harp.lots import _one_block_once
+    july = _lot_square(-125.0, 50.0, 0.01, "95381", area=55.138)
+    july["properties"]["harp_lot_month"] = "2026-07"
+    may = _lot_square(-125.0, 50.0, 0.00998, "95381", area=54.901)
+    may["properties"]["harp_lot_month"] = "2026-05"
+    may["properties"]["harp_lot_via"] = "MIDISL"
+    out = _one_block_once([july, may], log=lambda *_a: None)
+    assert len(out) == 1
+    # both months and both routes are kept on the one that stays
+    assert out[0]["properties"]["harp_lot_month"] == "2026-05; 2026-07"
+    assert out[0]["properties"]["harp_lot_via"] == "CWI; MIDISL"
+
+
+def test_a_detection_inside_its_block_is_left_alone():
+    """A 1.27 ha detection sitting inside a 20.5 ha registered block overlaps
+    it entirely, and is not the same plot. It shares neither name nor tier."""
+    from harp.lots import _one_block_once
+    block = _lot_square(-125.0, 50.0, 0.01, "A2297-0002_001", area=20.5)
+    found = _lot_square(-125.002, 50.002, 0.002, "A2297-0002", tier="P2b",
+                    area=1.27)
+    assert len(_one_block_once([block, found], log=lambda *_a: None)) == 2
+
+
+def test_two_blocks_of_a_size_that_do_not_overlap_are_left_alone():
+    from harp.lots import _one_block_once
+    here = _lot_square(-125.0, 50.0, 0.01, "95381", area=55.0)
+    far = _lot_square(-124.0, 50.0, 0.01, "95381", area=55.0)
+    assert len(_one_block_once([here, far], log=lambda *_a: None)) == 2
+
+
+def test_every_plot_in_a_package_has_a_name_of_its_own():
+    """A place is numbered within its own month, so the same name in two
+    months is not the same ground - SAMW-34 carried 95381 as a 55.1 ha block
+    in July and a 54.9 ha one in May, and A2297-0001 as a 20.5 ha registered
+    block in May and a 1.27 ha detection in July. They are numbered rather
+    than merged: merging the first would be right and the second wrong."""
+    from harp.lots import _number_repeats
+    feats = [{"properties": {"ProductionPlace": p}} for p in
+             ("95381", "95381", "A2297-0001", "ALONE", "95381")]
+    assert _number_repeats(feats, log=lambda *_a: None) == 2
+    names = [f["properties"]["ProductionPlace"] for f in feats]
+    # a name nobody else shares is left exactly as it arrived
+    assert names == ["95381", "95381-0002", "A2297-0001", "ALONE",
+                     "95381-0003"]
+    assert len(set(names)) == len(names)
+    # the first keeps what it arrived with, and the mark stays readable
+    assert "harp_place_as_built" not in feats[0]["properties"]
+    assert feats[1]["properties"]["harp_place_as_built"] == "95381"
+
+
+# ─────────────── a clearing inside a town is not a harvest ─────────────────
+
+def _found(lat, lon, tier="P3b", kind="detected_block"):
+    return {"type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "properties": {"harp_tier": tier, "harp_geometry_kind": kind}}
+
+
+def test_a_detection_on_built_up_land_is_dropped():
+    """A change detection inside a broad search area finds any disturbance,
+    and a subdivision being cleared reads much like a cut block. One lot
+    carried thirty plots in metro Vancouver, five on the flat in Richmond and
+    Surrey."""
+    from harp import detect
+    if not detect.built_up_areas(log=lambda *_a: None):
+        import pytest
+        pytest.skip("no built-up areas layer installed")
+    richmond = _found(49.1527, -123.1019)
+    burnaby = _found(49.2049, -122.9657)
+    drop = detect._drop_built_up([richmond, burnaby], log=lambda *_a: None)
+    assert len(drop) == 2
+
+
+def test_forest_beside_a_town_is_left_alone():
+    """The layer is built-up land, not municipal boundary: the Cypress slope
+    above West Vancouver and the farmland east of Surrey are neither."""
+    from harp import detect
+    if not detect.built_up_areas(log=lambda *_a: None):
+        import pytest
+        pytest.skip("no built-up areas layer installed")
+    cypress = _found(49.3550, -123.2338)
+    fringe = _found(49.1443, -122.9528)
+    island = _found(50.05, -125.30)
+    assert not detect._drop_built_up([cypress, fringe, island],
+                                     log=lambda *_a: None)
+
+
+def test_a_declared_area_in_a_town_is_not_overruled():
+    """A registered cut block or a producer's own declaration that happens to
+    sit inside a town boundary stays - that is somebody's tenure and their
+    word for it, and a census layer does not overrule it."""
+    from harp import detect
+    if not detect.built_up_areas(log=lambda *_a: None):
+        import pytest
+        pytest.skip("no built-up areas layer installed")
+    declared = _found(49.26, -123.12, tier="P1d", kind="producer_declared")
+    registered = _found(49.26, -123.12, tier="P1a", kind="cut_block")
+    assert not detect._drop_built_up([declared, registered],
+                                     log=lambda *_a: None)
+
+
+def test_a_pdf_reaches_the_sorter_at_all():
+    """The sorter skipped anything that was not a spreadsheet before classify
+    saw it, so every lot details sheet in the intake was invisible and a
+    provenance run reported none."""
+    from harp.package import READABLE
+    assert ".pdf" in READABLE
+
+
+def test_a_weight_with_no_number_is_not_written():
+    """A unit with nothing beside it reads like the reader failed, rather
+    than like the mill never gave it."""
+    from harp.provenance import _weights
+    assert _weights({"invoice_kg": 51549, "gross_kg": 56722}) == {
+        "airDry": {"value": 51549, "unit": "kg"},
+        "gross": {"value": 56722, "unit": "kg"}}
+    assert _weights({}) == {}
+
+
+def test_a_missing_pdf_reader_is_said_out_loud():
+    """Without it every sheet in the intake is invisible, and the records come
+    out looking as though the sheets were never filed."""
+    import builtins
+    from harp import lot_details
+    real = builtins.__import__
+
+    def blocked(name, *a, **k):
+        if name == "pdfplumber":
+            raise ImportError("not installed")
+        return real(name, *a, **k)
+
+    builtins.__import__ = blocked
+    try:
+        assert not lot_details.available()
+    finally:
+        builtins.__import__ = real
+
+
+def test_the_record_prefers_the_measured_furnish():
+    """The lab measures every lot and the lot list reports a split. Where both
+    exist the measured one is used, and the record says which."""
+    from datetime import datetime as dt
+    from harp.lots import Lot
+    from harp.provenance import _composition
+    lot = Lot(lot_id="X", earliest=dt(2026, 7, 1), latest=dt(2026, 7, 2),
+              adt=50.0, species={"DFIR": 0.30, "HEMBAL": 0.67,
+                                 "RCEDAR": 0.03},
+              spec_name="M10", customer="Y")
+    got = _composition(lot, {"furnish": {"DFIR": 74.49, "HEMBAL": 25.15,
+                                         "RCEDAR": 0.34}}, {})
+    assert "measured" in got["basis"]
+    assert got["components"][0] == {"sourceCode": "DFIR", "percent": 74.49}
+    # and falls back to the reported split with no sheet
+    got = _composition(lot, {}, {})
+    assert "reported" in got["basis"]
+    assert got["components"][0]["percent"] == 30.0
+
+
+# ──────────────── dating a block from when its mark arrived ────────────────
+
+def _block(mark, tier="P1a", start=None, end=None, basis="", estimated=""):
+    p = {"harp_timber_mark": mark, "harp_tier": tier,
+         "harp_harvest_basis": basis}
+    if start:
+        p["HarvestStartDate"] = start
+    if end:
+        p["HarvestEndDate"] = end
+    if estimated:
+        p["harp_estimated"] = estimated
+    return {"type": "Feature", "geometry": None, "properties": p}
+
+
+def test_a_harvest_we_placed_is_not_measured_as_a_real_one():
+    """An estimated end says "register" in its basis too. Counted, it would
+    measure the run against dates derived from the run, and the figure would
+    drift toward itself every time a month was rebuilt."""
+    from harp.gaps import harvest_durations
+    real = _block("A", start="2026-01-01", end="2026-04-10",
+                  basis="the harvest recorded in the public forest register")
+    ours = _block("B", start="2026-01-01", end="2026-01-11",
+                  basis="the register recorded the start and no end; the end "
+                        "is put 10 days later", estimated="dates")
+    assert harvest_durations([real, ours]) == [99]
+
+
+def test_a_start_with_no_end_is_closed_at_the_median_run():
+    from harp.gaps import from_arrival, settings
+    opts = settings(type("C", (), {"sources": {}})())
+    f = _block("A2556", start="2026-01-01",
+               basis="the harvest recorded in the public forest register - "
+                     "start only, no end recorded")
+    donors = [_block("X", start="2026-01-01", end="2026-04-10",
+                     basis="register")] * 40
+    n = from_arrival([f] + donors, {"A2556": "2026-12-31"}, opts,
+                     log=lambda *_a: None)
+    assert n == 1
+    p = f["properties"]
+    assert p["HarvestStartDate"] == "2026-01-01"
+    assert p["HarvestEndDate"] == "2026-04-10"        # start + 99 days
+    assert p["harp_estimated"] == "dates"
+
+
+def test_the_end_never_falls_after_the_mark_arrived():
+    """A harvest cannot have finished after its logs reached the mill."""
+    from harp.gaps import from_arrival, settings
+    opts = settings(type("C", (), {"sources": {}})())
+    f = _block("A2556", start="2026-01-01", basis="register - start only")
+    donors = [_block("X", start="2026-01-01", end="2026-04-10",
+                     basis="register")] * 40
+    from_arrival([f] + donors, {"A2556": "2026-02-05"}, opts,
+                 log=lambda *_a: None)
+    assert f["properties"]["HarvestEndDate"] == "2026-02-05"   # clamped
+
+
+def test_a_block_with_neither_date_is_placed_from_the_arrival():
+    from harp.gaps import from_arrival, settings
+    opts = settings(type("C", (), {"sources": {}})())
+    f = _block("A2500", basis="no harvest date in the register")
+    donors = [_block("X", start="2026-01-01", end="2026-04-10",
+                     basis="register")] * 40
+    n = from_arrival([f] + donors, {"A2500": "2026-06-30"}, opts,
+                     log=lambda *_a: None)
+    assert n == 1
+    p = f["properties"]
+    assert p["HarvestEndDate"] == "2026-06-30"        # the arrival itself
+    assert p["HarvestStartDate"] == "2026-03-23"      # 99 days back
+    assert p["harp_estimated"] == "dates"
+
+
+def test_a_block_whose_mark_never_arrives_is_left_alone():
+    from harp.gaps import from_arrival, settings
+    opts = settings(type("C", (), {"sources": {}})())
+    f = _block("NOWHERE", basis="no harvest date in the register")
+    donors = [_block("X", start="2026-01-01", end="2026-04-10",
+                     basis="register")] * 40
+    assert from_arrival([f] + donors, {}, opts, log=lambda *_a: None) == 0
+    assert not f["properties"].get("HarvestEndDate")
+    assert not f["properties"].get("harp_estimated")
+
+
+def test_a_thin_month_measures_from_the_library_instead():
+    """July holds seventeen dated harvests. A 90th percentile from seventeen
+    is a confident wrong answer - 91 days, where every other month says 302."""
+    from harp.gaps import from_arrival, settings
+    opts = settings(type("C", (), {"sources": {}})())
+    thin = [_block("X", start="2026-01-01", end="2026-01-11",
+                   basis="register")] * 5
+    f = _block("A2500", basis="no date")
+    said = []
+    from_arrival([f] + thin, {"A2500": "2026-06-30"}, opts,
+                 pooled=[300] * 50, log=lambda *a: said.append(" ".join(a)))
+    assert "the library" in " ".join(said)
+    assert f["properties"]["HarvestStartDate"] == "2025-09-03"   # 300 back
+
+
+def test_a_lot_made_in_runs_keeps_its_runs():
+    """A lot is often made in batches and written as a row each: SEN-289 is
+    four runs over nine days, COASTAL-2 four rows from March to August. Each
+    is walked from its own finish covering its own mass - merging them would
+    anchor the whole lot at the last run's finish, and no single anchor speaks
+    for a lot made in March and in August."""
+    from datetime import datetime as dt
+    from harp.lots import Lot, _by_lot
+
+    class W:                       # a walk is only its lot, for this
+        def __init__(self, lot):
+            self.lot = lot
+
+    def lot(lot_id, day, adt):
+        return Lot(lot_id=lot_id, earliest=dt(2026, 1, day),
+                   latest=dt(2026, 1, day + 2), adt=adt,
+                   species={"DFIR": 0.4, "HEMBAL": 0.5, "RCEDAR": 0.1},
+                   spec_name="", customer="SENBO")
+
+    walks = [W(lot("SEN-289", 19, 953.0)), W(lot("HAN-265", 1, 1254.2)),
+             W(lot("SEN-289", 24, 959.8)), W(lot("sen-289", 26, 962.6))]
+    groups = _by_lot(walks)
+    assert len(groups) == 2                       # two lots, four runs
+    assert [len(g) for g in groups] == [3, 1]     # order first seen
+    # largest run first, and it names the lot
+    assert [round(w.lot.adt, 1) for w in groups[0]] == [962.6, 959.8, 953.0]
+    # nothing was combined: each run keeps its own mass and window
+    assert sum(w.lot.adt for w in groups[0]) == 2875.4
+
+
+def test_the_runs_of_one_lot_become_one_package(tmp_path, monkeypatch):
+    """The client holds one receipt per lot id, so the runs are gathered on
+    the way out: a plot reached by two runs is carried once, and the routes
+    it was reached by are combined."""
+    import json
+    import os
+    from datetime import datetime as dt
+    from harp import lots as L
+
+    def plot(place, supplier, lon=-125.0):
+        # Distinct ground per block: the package is keyed by geometry, so two
+        # blocks sharing a point would be one block.
+        return {"type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [lon, 50.0]},
+                "properties": {"ProductionPlace": place,
+                               "harp_supplier": supplier,
+                               "harp_delivery_suppliers": supplier,
+                               "harp_tier": "P1a"}}
+
+    shelf = {"2026-07": [plot("BLOCK-A", "CWI"),
+                         plot("BLOCK-B", "MIDISL", lon=-124.5)]}
+    from harp import library as library_stage
+    monkeypatch.setattr(library_stage, "read_month",
+                        lambda root, m, q, log=None: shelf.get(m, []))
+    monkeypatch.setattr(library_stage, "settings",
+                        lambda cfg: {"path": "shelf", "quarantine": ""})
+    monkeypatch.setattr(L, "lot_reaches",
+                        lambda props, suppliers, sources, back:
+                        [props["harp_supplier"]]
+                        if props["harp_supplier"] in suppliers else [])
+
+    class Walk:
+        def __init__(self, lot, suppliers):
+            self.lot, self.suppliers = lot, suppliers
+            self.satisfied, self.months = True, {"2026-07"}
+            self.sources, self.deliveries = set(), []
+            self.reached = lot.earliest
+
+    def lot(adt, day):
+        return L.Lot(lot_id="SAMW-34", earliest=dt(2026, 7, day),
+                     latest=dt(2026, 7, day, 12), adt=adt,
+                     species={"DFIR": 0.3, "HEMBAL": 0.67, "RCEDAR": 0.03},
+                     spec_name="M10", customer="SAMWHA")
+
+    # two runs: one reaches BLOCK-A and BLOCK-B, the other only BLOCK-A
+    walks = [Walk(lot(51.5, 9), {"CWI": 100.0, "MIDISL": 50.0}),
+             Walk(lot(3.7, 8), {"CWI": 20.0})]
+
+    class Cfg:
+        class paths:
+            outbox = str(tmp_path)
+        sources = {}
+    out = L.pull_geometry(walks, Cfg(), root=str(tmp_path / "shelf"),
+                          log=lambda *_a: None)
+    assert len(out["written"]) == 1                # one package, not two
+    with open(out["written"][0], encoding="utf-8") as fh:
+        pkg = json.load(fh)
+    places = [f["properties"]["ProductionPlace"] for f in pkg["features"]]
+    assert sorted(places) == ["BLOCK-A", "BLOCK-B"]   # carried once each
+    assert pkg["metadata"]["batches"] == 2
+    assert pkg["metadata"]["pulp_adt"] == 55.2       # both runs' mass
+    assert os.path.basename(out["written"][0]) == "lot-SAMW-34.geojson"
+
+
+def test_two_lots_differing_only_in_case_do_not_share_a_file():
+    """Harmac's July list holds SAMW-34 and Samw-34 - 52 Adt and 4 Adt.
+    Windows treats those file names as one, so the second package overwrote
+    the first and what was left on disk was the smaller lot under the larger
+    one's name."""
+    from harp.lots import _file_name
+    taken: dict = {}
+    names = [_file_name(x, taken) for x in ("SAMW-34", "Samw-34", "samw-34")]
+    assert names[0] == "SAMW-34"                 # first keeps the id as given
+    assert len({n.upper() for n in names}) == 3  # and none collide after
+    # an id nobody else shares is untouched
+    assert _file_name("HAN-265", taken) == "HAN-265"
+
+
+def test_each_lot_package_lands_in_its_own_folder(tmp_path):
+    """A lot is asked about as a lot, so everything answering for it belongs
+    together rather than scattered through the outbox among every month's run
+    folders."""
+    import os
+    from harp import io
+    from harp.lots import _file_name
+    out = str(tmp_path)
+    taken: dict = {}
+    for lot in ("SAMW-34", "Samw-34"):
+        name = _file_name(lot, taken)
+        io.write_json("{}/lots/{}/lot-{}.geojson".format(out, name, name),
+                      {"type": "FeatureCollection", "features": []})
+    lots = os.path.join(out, "lots")
+    assert sorted(os.listdir(lots)) == ["SAMW-34", "Samw-34-2"]
+    assert os.listdir(os.path.join(lots, "SAMW-34")) == \
+        ["lot-SAMW-34.geojson"]
+
+
+def test_a_delivery_record_is_found_whatever_it_is_called():
+    """The test looked for the literal "delivery", so a drop whose record had
+    been saved as `deliveries.xlsx` was skipped and the month never appeared
+    in the walkback. Eight months in the intake, six read, and nothing said
+    so."""
+    from harp.lots import _is_delivery
+    for name in ("deliveries.xlsx", "deliveries.CSV",
+                 "June 2026-NFP_Load_Delivery_Summary_by_S.xlsx",
+                 "06-JUN-2026-CHIPS_NFP_Load_Delivery_Summary_by_S.xlsx"):
+        assert _is_delivery(name), name
+    # Logs arriving to be chipped are not chip deliveries: the same wood
+    # arrives again later as chips, and counting both satisfies a lot twice.
+    for name in ("Log_Marks_2026-07.csv", "08-AUG-2026_LOADS.xlsx",
+                 "SOURCE.xlsx", "June 2026 Lot List.xlsx",
+                 "Private_Timber_Marks_to_2026-06.xlsx"):
+        assert not _is_delivery(name), name
+
+
+# ───────────────── sorting the drop as the client exports it ───────────────
+
+def _boom_export(tmp_path, name="CLRDLS-26-090 CSV.CSV"):
+    """A scale return as it leaves the client's system: four stacked tables in
+    one file, each with its own header row."""
+    p = tmp_path / name
+    p.write_text(
+        "BOOM_HEADER,BOOM_NAME,BOOM_TYPE,SECTIONS,Volume,Arrival_Date\n"
+        "BH,CLRDLS-26-090,FLAT,4,665.4,2026-08-21\n"
+        "LOGS,BOOM_NAME,TIMBER_MARK,BUNDLE_NO,PIECES,METRIC_NET\n"
+        "L,CLRDLS-26-090,A2645,1,42,438.9\n"
+        "L,CLRDLS-26-090,RCOSB4,2,31,119.9\n"
+        "BOOMSTICKS,BOOM_NAME,SPECIESID,PIECES\n"
+        "BS,CLRDLS-26-090,FI,12\n", encoding="utf-8")
+    return str(p)
+
+
+def test_a_raw_boom_export_is_recognised_as_a_log_delivery(tmp_path):
+    """TIMBER_MARK sits in the second of four stacked tables, so the first row
+    of column names never shows it. August arrived as four of these plus a
+    LOADS export, where earlier months had carried a Log_Marks CSV made from
+    them by hand; all five landed as unknown and the month would have built
+    with no log deliveries at all."""
+    from harp import package
+    item = package.classify(_boom_export(tmp_path))
+    assert item.kind == "log_delivery"
+
+
+def test_the_signature_table_still_rules_on_what_it_knows(tmp_path):
+    """The second look happens only where nothing matched, so a file that
+    classifies today cannot be taken by it."""
+    import csv
+    from harp import package
+    lots = tmp_path / "August 2026 Lot List.csv"
+    with open(lots, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["Lot ID", "Earliest Prod Time", "Latest Prod Time",
+                    "Inv Wt (kg)", "DFIR", "HEMBAL", "RCEDAR"])
+        w.writerow(["COAST-373", "2026-07-30 23:34", "2026-08-01 07:44",
+                    965532, 71.88, 28.12, 0.0])
+    assert package.classify(str(lots)).kind == "lot_list"
+
+    deliveries = tmp_path / "chips.csv"
+    with open(deliveries, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["LOADID", "DATE_IN", "SUPPID", "SOURCEID", "BDT",
+                    "WS_TICKET"])
+        w.writerow([1, "2026-08-02", "S1", "X1", 24.6, "T1"])
+    assert package.classify(str(deliveries)).kind == "delivery_record"
 
 # ────────────────────── the lot walkback ───────────────────────────────────
 

@@ -1,6 +1,6 @@
 [project]
 name = "harp"
-version = "0.45.2"
+version = "0.52.0"
 description = "Harvest Area Resolution Pipeline - resolves harvest geometry for EUDR due diligence"
 requires-python = ">=3.10"
 dependencies = [
@@ -24,6 +24,11 @@ geo = [
     "shapely>=2.0",
     "pyproj>=3.6",
     "geopandas>=0.14",
+]
+pdf = [
+    # Reading the mill's lot details sheets, for the provenance record.
+    # Without it a run still works and says the sheet could not be read.
+    "pdfplumber>=0.11",
 ]
 xlsx = [
     "openpyxl>=3.1",        # reading a client's .xlsx export directly

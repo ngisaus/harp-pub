@@ -47,6 +47,402 @@ parts, so nothing about what is searched changes; each batch is a job of its
 own and their detections are read together. A month that fits is sent as it
 is, in one piece, as before.
 
+## 0.52.0 — a clearing inside a town is not a harvest
+
+A change detection inside a broad search area finds any disturbance, and a
+subdivision being cleared reads much like a cut block. One cedar lot carried
+thirty plots in metro Vancouver, five of them on the flat in Richmond,
+Surrey and Burnaby.
+
+A detection whose ground falls inside built-up land is now dropped at join
+back, beside the rules that drop a weaker attribution and a detection inside
+a declared area. The layer is StatCan's population centres of ten square
+kilometres and over, and the Census Bureau's urban areas, clipped to the
+northwest and merged - 264 areas, in harp/reference.
+
+Only detections. A registered cut block or a producer's own declared area
+that happens to sit inside a town boundary stays: that is somebody's tenure
+and their word for it, and a census layer does not overrule it.
+
+It is built-up land rather than municipal boundary, so the Cypress slope
+above West Vancouver and the farmland east of Surrey are untouched - they are
+neither town nor, on this evidence, wrongly found.
+
+The layer was built with tools/built_up_areas.py. A first attempt filtered
+the Canadian file on its PCTYPE field, read as StatCan's small/medium/large
+classing. It is not: that kept Aldergrove, Chemainus and Sooke and threw away
+Vancouver, Victoria and Calgary. Extent says the same thing without needing
+the code to mean anything.
+
+## 0.51.1 — a block the months cleaned differently is one block
+
+Numbering the repeated names left the ground still counted twice. Eighteen
+pairs of SAMW-34's polygons overlapped, and sixteen of them lay all but
+exactly on top of one another: `95381` as 55.138 ha from July and 54.901 ha
+from May, a fifth of a percent apart. Each month is cleaned on its own, so
+the same block comes back with a vertex here or there removed, and
+exact-geometry keying cannot see those as one.
+
+Collapsed now, but only where all four agree - the same place, the same tier,
+all but entirely overlapping, and within five percent on area. Fourteen of
+SAMW-34's plots went, and 1,652 ha of package became 1,417 ha of forest.
+
+The four pairs that remain are not duplicates and are left: a 1.27 ha
+detection sitting inside a 20.5 ha registered block overlaps it entirely and
+shares neither name nor tier, and a parcel and the block within it differ on
+both. Two of those survive to the finished package, correctly.
+
+The months and routes of a collapsed plot are kept on the one that stays.
+Needs shapely; without it the plots are left as they are and numbered as
+before.
+
+## 0.51.0 — every plot in a package has a name of its own
+
+With the duplicate geometry gone, twenty of SAMW-34's plots still shared a
+ProductionPlace with another. A place is numbered within its own month, so
+the same name in two months is no promise of the same ground - and sometimes
+plainly is not. `95381` is a 55.1 ha block in July and a 54.9 ha one in May,
+the same block cleaned differently. `A2297-0001` is a 20.5 ha registered
+block in May and a 1.27 ha detection under the same mark in July.
+
+They are numbered rather than merged, as `95381-0002`. Merging the first pair
+would be right and the second wrong, and nothing in the data says which is
+which; two plots let a reader judge, where a silent merge decides for them.
+The first keeps the name it arrived with, and `harp_place_as_built` holds the
+name each was built under so the mark stays readable.
+
+## 0.50.4 — the same ground is carried once
+
+SAMW-34's package held 241 features, and 73 of them were duplicates: 35
+pieces of ground carried two or three times each, the same geometry under the
+same mark.
+
+A plot is filed in every month whose window it falls in, and a walkback
+reaches back through the months either side of the lot, so the same block is
+met in May and June and July. The package was keyed by month and place, which
+kept it once per month.
+
+It is keyed by the geometry now - identical ground is one feature, whichever
+month it was found in. Keying on the mark would have been wrong: a place is
+numbered within its own month, so the same name in two months is not a
+promise of the same ground, while the same coordinates are.
+
+`harp_lot_month` now lists every month the ground was reached through rather
+than one of them.
+
+## 0.50.3 — a PDF reaches the sorter at all
+
+0.50.0 taught the sorter to recognise a lot details sheet, and 0.50.2 made a
+missing PDF reader say so. Neither mattered: the sorter skipped anything that
+was not a spreadsheet before classify ever saw it, so every sheet in the
+intake was invisible and a provenance run reported none of them.
+
+`.pdf` is now readable. The three fixes only work together - the sorter has
+to see the file, recognise it, and have something able to read it.
+
+## 0.50.2 — three faults the first record showed
+
+**A missing PDF reader was invisible.** Without pdfplumber every sheet in the
+intake goes unseen, and the records come out without the mill's numbers -
+which reads as though the sheets were never filed. It is now said plainly,
+with the one-line fix, and the sheet count is reported whether it is fifteen
+or none.
+
+**A weight with no number was still written**, as `{"unit": "kg"}`. A unit
+with nothing beside it reads like the reader failed rather than like the mill
+never gave it. Only weights with a value are carried now.
+
+**The message pointed at the wrong fix.** A missing details sheet said to
+supply it in the profile; the sheet is a file, and it belongs in the month's
+intake folder. The two cases are now said separately, each naming where its
+own answer comes from.
+
+## 0.50.1 — no evidence block where there is no evidence
+
+The profile shipped with an empty `supporting_evidence` block holding two
+empty lists. There are no certifications or supporting documents to carry, so
+the block is gone rather than stubbed, and the record omits it. The shape to
+write is left as a comment for when there is something to put in it.
+
+## 0.50.0 — a lot package can carry its provenance record
+
+`harp lot --provenance` heads the package with a record naming the lot, the
+mill, the product, what it is made of, and how the areas below it were
+arrived at. Off by default; the package is unchanged without it.
+
+Three sources, and nothing invented between them. The lot list gives the
+identifier, the customer and the production window. The walkback gives how
+far it reached, which months and suppliers it touched. And the mill's own lot
+details sheet - a PDF per lot, dropped in the month's intake folder like any
+other file - gives the disposition, the weights as shipped, the bales and
+units, where the lot is stored, and the furnish as the lab measured it rather
+than as the lot list rounds it.
+
+What none of them can know is written once in a profile: the producer, the
+statement and disclaimer, the HS code, what each pulp group is botanically,
+the source datasets. Drafted at `harp/reference/provenance.yaml` from the
+September records - check it rather than trust it, because it goes to a
+customer under NGIS's name.
+
+A field nobody supplies is left out rather than written empty, and the run
+says what it left out. The six shipping references the manual records carried
+- sales order, invoice number, customer order, vessel, bill of lading,
+customer marks - are on the shipping paperwork rather than in any file HARP
+reads; add them to the profile per lot if a customer needs them.
+
+The sorter recognises a lot details sheet by what its first page says, asked
+only where a file has no column names to read. `pdfplumber` is an optional
+dependency: without it a run works and says the sheet could not be read.
+
+## 0.49.0 — a block is dated from when its mark arrived
+
+234 registered blocks across the library carry no harvest end date, and every
+one of them names a mark that arrives on a delivery with a date on it. A P1a
+block exists because a mark arrived, so the arrival is evidence rather than
+inference: the wood was cut by then, and an estimate anchored on it can only
+err late.
+
+- **a start and no end** (42): the end is put at the start plus the median
+  run, and never later than the arrival.
+- **neither date** (192): the end is the arrival itself, and the start is set
+  back by the 90th percentile - those blocks are the ones detection missed,
+  which means they were cut long enough ago to be untypical, so a wider
+  window is likelier to hold the truth.
+
+Both are marked estimated and say in their basis how they were placed. The
+run is measured from the register's own dated harvests - 98 days at the
+median across the library, 302 at the 90th - taking the month's own figure
+where it has thirty to measure from and the library's where it does not. July
+holds seventeen, and seventeen gives a 90th of 91 days where every other
+month says 302.
+
+An end we placed is excluded from that measurement. Its basis says "register"
+too, and counting it would measure the run against dates derived from the
+run: the figure would drift toward itself every time a month was rebuilt.
+
+What this does not do is make the gap go away. The answer is the register
+recording end dates, or the client saying when those blocks were cut. This is
+the honest approximation in the meantime, and the labelling is what makes it
+acceptable.
+
+## 0.48.1 — each run walked on its own, gathered at the end
+
+0.48.0 merged rows sharing a lot id into one lot. That was wrong, and looking
+at what the rows are says why: they are production runs. SEN-289 is four runs
+over nine days in January; COASTAL-2 is four rows from March to August.
+
+Merged, a lot is anchored at its last run's finish and carries the whole
+mass, so it reaches back about as far as the runs together did. That works by
+arithmetic accident rather than by rule, and for COASTAL-2 it plainly fails -
+no single anchor speaks for a lot made in March and in August.
+
+So each row is walked on its own terms, from its own finish, covering its own
+mass. The packages are then gathered by lot id, because the client holds one
+receipt per lot and what the customer needs is every plot that could have fed
+it. A plot reached by two runs is carried once, with the routes combined and
+the closer species match kept.
+
+The package records it: `batches`, `batch_adt` per run, the window spanning
+them all, and a note in the file saying the lot was made in runs and this is
+the union of them.
+
+## 0.48.0 — rows sharing an identifier are one lot (superseded)
+
+A lot is often written across several rows. SEN-289 is four runs in January,
+each about 950 tonnes to the same customer. COAST-351A is two halves in May
+with the same window and the same furnish. SAMW-34 is itself and Samw-34 in
+July, 52 Adt and 4 Adt.
+
+Apart, each row walked back on its own, covering only its own mass, and
+produced its own package for one shipment. They are now read as one lot: the
+mass adds, the window spans them all, the furnish is the weighted average,
+and the identifier comes from the largest row.
+
+Eleven lots across six months were split this way. Mass is conserved - July
+reads 78 lots where it read 80, and the same 39,313 Adt.
+
+One to watch: August's COASTAL-2 is four rows spanning March to August, so
+merged it carries a five-month production window and its walkback reaches
+back accordingly. That is what the rows say; it is worth asking the client
+what that lot actually is.
+
+## 0.47.4 — a folder per lot
+
+Lot packages were written loose into the outbox, beside every month's run
+folder. They now land in `data/outbox/lots/<lot>/`, with the walkback CSV in
+`lots/` alongside them.
+
+A lot is asked about as a lot, and the package is one file today but will not
+stay that way.
+
+## 0.47.3 — two lots, two files
+
+Harmac's July list holds SAMW-34 and Samw-34: two lots, 52 Adt and 4 Adt,
+differing only in case. Both packages were written as `lot-SAMW-34.geojson`,
+and Windows treats those as one file. The second overwrote the first, so what
+was left on disk was the 4 Adt lot under the 52 Adt lot's name - the right
+file name, the wrong lot inside it, and nothing said so.
+
+A colliding id is now numbered. The first keeps the id exactly as the client
+wrote it; the second becomes `lot-Samw-34-2.geojson`.
+
+Worth raising with the client separately: a lot list where two rows share an
+identifier is a question about their data, not ours.
+
+## 0.47.2 — the library is where the config says it is
+
+`path: ../harp-library` resolved a level above the repo, and the shelf is
+inside it. The GUI had shelved eight months; the CLI could not find one of
+them. A lot fully covered by its deliveries came back as "no month 2026-07 in
+the library", and two promoted months were reported as unreachable for
+log-arrival plots.
+
+Both configs now point at `./harp-library` and `./harp-quarantine`, which is
+where the folders are, and a test refuses a path that climbs out of the repo.
+
+## 0.47.1 — a month that contributes nothing says so
+
+The first walkback against the real library read six months of an eight-month
+intake. June was missing, and nothing said so.
+
+The delivery record is found by name, and the test looked for the literal
+"delivery". June's drop holds `deliveries.xlsx`, which does not contain it.
+The month was skipped whole. It now looks for "deliver", which catches every
+form the record has arrived in - `deliveries.xlsx`, `June 2026-NFP_Load_
+Delivery_Summary`, `06-JUN-2026-CHIPS_NFP_Load_Delivery_Summary` - while
+still excluding log arrivals, which are the same wood before it was chipped.
+
+**And any month with no delivery record is now named.** A month that
+contributes nothing looks exactly like a month that is not there, and the
+walkback carries on either way - reaching further back for chips that should
+have come from the month it skipped. A lot fed from June would have been
+answered with May.
+
+## 0.47.0 — the drop is sorted as the client exports it
+
+August arrived in the form Harmac actually sends: four raw boom scale returns
+and a LOADS export. Earlier months had carried a `Log_Marks` CSV made from
+those by hand, so this had never come up.
+
+All five landed as `unknown`. A scale return is four stacked tables in one
+file and TIMBER_MARK sits in the second of them, so the first row of column
+names never shows it. The month would have built with no log deliveries at
+all - no marks arriving, no boom routed to a sort yard, no mill-scaled
+species. In July that data placed 1,183 plots. Nothing would have failed; the
+month would have come out quietly thinner.
+
+The reader could always parse these files. `log_deliveries.looks_like()`
+answers correctly for every one of them, and correctly declines a chip
+delivery record, a lot list and a producer geodata file. The sorter simply
+never asked it.
+
+It asks now, once nothing else has matched - so the signature table still
+rules on everything it already knows, and only a file destined to be unknown
+gets the second look. The manual extraction step is gone.
+
+## 0.46.5 — the strait is not a parallel
+
+Checking the held country findings across the seven staged months found 155,
+and 144 of them are the expected coastline artefact - the map puts them in
+open water, a median of 462 m from shore. Eleven are not.
+
+Eleven plots of WFP's ground at Neah Bay, declared Canadian while sitting
+fifteen to nineteen kilometres inside Washington. 0.45.0 put the Juan de Fuca
+boundary at a flat 48.29 N for everything west of 123.2 W, but at the western
+entrance the Olympic Peninsula reaches north to Cape Flattery at 48.39, so the
+boundary there runs near 48.50. The flat cutoff declared that corner of
+Washington to be Canada.
+
+The boundary now follows the strait, interpolated between five points from its
+western entrance to Haro Strait. Checked against fourteen known places on both
+shores, Cape Flattery and Carmanah Point among them.
+
+This is the case the 2.1.2 suppression was never meant to cover: a plot inside
+another country's polygon, at any distance. Worth remembering that the
+suppression hid it, and only a deliberate check found it.
+
+## 0.46.4 — and before the first validation
+
+The last of the three. The validator reads a tuple as "invalid geometry type"
+(1.2.1), and the month reached its first validation pass still carrying the
+tuples shapely produced while splitting, buffering and repairing geometry.
+
+They were real findings against geometry nobody could find anything wrong
+with: writing the month to a file turns every tuple into an array, so the
+file on disk looked correct while the log reported faults. April raised
+twelve of them.
+
+The month is converted once, at the door, and is JSON types from there on.
+
+## 0.46.3 — one file per month, chosen rather than stumbled upon
+
+A month staged again joined the last attempt instead of replacing it, so a
+pending folder ended up holding last week's `-UNVALIDATED` file beside this
+week's validated one. Two consequences, both quiet:
+
+**promote refused a month that had been validated**, because it judged the
+folder rather than the file it would shelve, and saw an UNVALIDATED name in
+it.
+
+**With --force it would have shelved the wrong one.** It took the first
+`harvest-*.geojson` in directory order, and `-UNVALIDATED` sorts before
+`-pending`.
+
+Staging a month now clears the previous file first, and the file to shelve is
+chosen - validated over unvalidated, pending over quarantined - rather than
+taken in whatever order the filesystem offers. Anything else claiming to be
+the month is removed on the way to the shelf, so there is never a question
+about which one was declared from.
+
+## 0.46.2 — and comes back as JSON types
+
+0.46.1 fixed one direction. The cleaner builds geometry through shapely too,
+so every polygon it converted to a point came back with tuple coordinates,
+and the next validation pass reported all of them as "invalid point shape" -
+252 of them in February. The month then cleaned again to no purpose. It took
+three passes instead of one, each stripping vertices it did not need to.
+
+## 0.46.1 — geometry reaches the cleaner as JSON types
+
+The first month cleaned inside HARP rather than from a file on disk failed at
+"Feature 122: 'coordinates' must be a list, got tuple". Shapely hands back
+coordinates as tuples and several stages build geometry through it; writing
+the month to a file hid that, because JSON has only one kind of sequence.
+The collection is now converted before it is handed over.
+
+## 0.46.0 — validation configured as it is actually run
+
+The library's validate-and-clean cycle had every cleaning option off and the
+country fixed at CA, so a month run through it would find the same problems,
+fix none of them, and land in quarantine. Every month so far has been cleaned
+by hand outside HARP instead.
+
+The settings settled against January are now the defaults, in both configs
+and in the code:
+
+- **holes filled**, threshold 99,999 m². They are real, but EUDR wants solid
+  polygons and TRACES NT fills them anyway; better it happens here and is
+  recorded. The largest seen is 3.8 ha.
+- **exact duplicate geometry removed** - a producer exporting blocks that
+  share constituent polygons.
+- **degenerate slivers purged, not converted** - artefacts of geometry
+  repair; converting them would declare them as plots.
+- **polygons under 4 ha to points**, the EUDR convention.
+- properties cleaned, coordinates padded, proximate vertices removed.
+
+**`country_iso2` is null rather than CA.** It is only a submission-level
+fallback, and each plot's own ProducerCountry wins - which HARP now takes
+from the plot's own coordinates. Fixed at CA it declared every Washington
+plot Canadian.
+
+**Findings can be held rather than enforced** - `suppress`, set to 2.1.2 and
+2.1.5. A held finding is still reported and still counted; it just does not
+send a month to quarantine. Held, not hidden: a suppressed finding nobody
+sees is a rule quietly turned off.
+
+For live months rather than the historical backfill, 2.1.2 comes out of that
+list. The reasoning is in the config beside it.
+
 ## 0.45.2 — a detection inside a declared area is the same harvest
 
 A producer's declared area is finished and taken at their word. A detection

@@ -22,6 +22,8 @@ Named explicitly rather than by exclusion. A packer that decides what to
 carry by listing what to skip carries whatever it forgot.
 
 VERSION
+    2.1  Carries the built-up areas layer. Without it a fresh checkout
+         declares a cleared building site as a harvest and nothing says so.
     2.0  Carries what it is told to rather than skipping what it is told to.
          Adds the reference tables and the pulp group crosswalk, the docs,
          functions and terraform; stops carrying stray README files from the
@@ -52,11 +54,14 @@ CARRY_EXT = {".py", ".yaml", ".yml", ".toml", ".md", ".txt", ".cfg", ".ini",
              ".json", ".pdf"}
 
 # Data files that are part of the code base rather than the client's work:
-# the supplier tables the pipeline reads on every run, and the pulp group
-# crosswalk, which is methodology.
+# the supplier tables the pipeline reads on every run, the pulp group
+# crosswalk, which is methodology, and the built-up areas a detection is
+# tested against. Named one by one, because .csv and .geojson are the
+# client's own formats everywhere else in the tree.
 CARRY_NAMES = {"supplier_aliases.csv", "supplier_areas.csv",
                "supplier_locations.csv", "supplier_register.csv",
-               "supplier_register_template.csv", "species_groups.csv"}
+               "supplier_register_template.csv", "species_groups.csv",
+               "built_up_areas.geojson"}
 
 # Never, wherever they appear.
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".venv", "venv",
@@ -78,7 +83,7 @@ SKIP_PATTERN = re.compile(r"^\d{4}-\d{2}_run-\d+$")      # 2026-07_run-114328
 SKIP_FILES = re.compile(r"^(tree_map_.*\.txt|harp_source\.zip|harp_repo\.zip"
                         r"|~\$.*)$")
 
-__version__ = "2.0"
+__version__ = "2.1"
 
 MAX_BYTES = 5 * 1024 * 1024
 

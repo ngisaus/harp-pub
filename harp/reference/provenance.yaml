@@ -1,0 +1,111 @@
+# The parts of a provenance record that are the same on every lot, and that
+# nothing in the intake can tell HARP. Everything else - the lot, its weights,
+# what it is made of, the areas it resolved to - is read from the lot list,
+# the mill's details sheet and the walkback itself.
+#
+# Drafted from the HANK-96 record of 9 September 2026. Check it rather than
+# trust it: the wording here goes to a customer under NGIS's name.
+#
+# Used with:   harp lot <lot list> --lot <id> --provenance
+# and read from data/registry/provenance.yaml unless --profile says otherwise.
+#
+# A field left out is left out of the record too, so anything not settled can
+# simply be deleted rather than filled with a placeholder.
+
+timezone: America/Vancouver
+
+prepared_by:
+  organization: NGIS
+  role: Traceability record preparer
+  contact: michael.sample@ngis.com.au
+
+statement:
+  assertion: >-
+    This record identifies the harvest areas from which the fibre in this lot
+    is understood to originate, based on Harmac Pacific's production and
+    delivery records for the period shown.
+  basis: >-
+    Compiled by NGIS from mill production data and public forestry datasets.
+  disclaimer: >-
+    Origin is established at the level of the supply base delivering to the
+    mill over the production period, and is provided in good faith. This is a
+    traceability assessment; it is not a certification and does not
+    constitute a due-diligence declaration on behalf of any party.
+
+product_description: >-
+  Harmac Prime Quality Regular, Full Bleached Sulphate Wood Pulp
+commodity: Bleached softwood kraft (sulphate) wood pulp
+hs_code: "4703.21"
+
+producer:
+  name: Nanaimo Forest Products Ltd. (Harmac Pacific Pulp)
+  address: 1000 Wave Place
+  city: Nanaimo
+  region: British Columbia
+  postalCode: V9X 1J2
+  country: CA
+
+# Left out where it is the same as the producer, which it is today.
+# operator:
+#   name: ...
+
+# What each pulp group is, in the botanical terms a customer's own compliance
+# team will be working in. HEMBAL is a grade group rather than a species, so
+# it names both.
+pulp_groups:
+  DFIR:
+    commonName: Douglas-fir
+    species:
+      - genus: Pseudotsuga
+        species: menziesii
+  HEMBAL:
+    commonName: Hemlock-Balsam (Hem-Bal grade group)
+    species:
+      - genus: Tsuga
+        species: heterophylla
+      - genus: Abies
+        species: amabilis
+    note: >-
+      Hem-Bal is a coastal BC grade group covering western hemlock and
+      amabilis fir, which are scaled and sold together.
+  RCEDAR:
+    commonName: Western redcedar
+    species:
+      - genus: Thuja
+        species: plicata
+
+traceability_summary: >-
+  Fibre deliveries over the production period were walked back through the
+  mill's delivery records to the suppliers that fed the lot, and each
+  supplier's deliveries resolved to the harvest areas they could have come
+  from.
+resolution_basis: >-
+  The areas shown represent the supply base from which this lot's fibre was
+  drawn. Chips from several suppliers are mixed before use, so which
+  individual area fed which bale cannot be narrowed further.
+resolution_note: >-
+  Each area carries a resolution level indicating how it was established -
+  from a harvest block named on the delivery, from a producer's own
+  declaration, or from change detection within an area attributable to the
+  supplier.
+coverage_description: >-
+  Harvest areas associated with this lot's fibre over the walkback window.
+
+source_datasets:
+  - BC Ministry of Forests - harvest authorities, cut blocks and timber marks
+  - BC Ministry of Forests - private timber mark scale records
+  - BC Assessment / ParcelMap BC - titled parcel boundaries
+  - Producer-declared harvest areas, as supplied by the producer
+  - Canada Forest Species 1984-2022 (30 m)
+  - USFS TreeMap 2016
+
+# There are no certifications or supporting documents to carry, so nothing is
+# written for them. Add a supporting_evidence block here if that changes:
+#
+#   supporting_evidence:
+#     certifications:
+#       - scheme: ...
+#         number: ...
+#     documents:
+#       - title: ...
+#         reference: ...

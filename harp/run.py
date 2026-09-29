@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections import Counter, defaultdict
 from datetime import datetime
 
@@ -1651,7 +1652,39 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
         say("=" * 66)
         stage_cb("gaps", "running")
         try:
-            merged, gap_report = gaps_stage.apply(merged, cfg, log=say)
+            # When each mark was last seen arriving. A registered block with
+            # no date is placed from this: the block exists because the mark
+            # arrived, so the arrival is evidence the wood was cut by then.
+            arrivals = {}
+            for a in log_arrivals:
+                mark = str(a.get("identifier") or "").strip().upper()
+                when = str(a.get("last_arrival") or a.get("first_arrival")
+                           or "")[:10]
+                if mark and when and when > arrivals.get(mark, ""):
+                    arrivals[mark] = when
+            # How long harvests have run across the months already shelved.
+            # A single month can hold too few dated harvests to measure from
+            # - July has seventeen - and a thin sample gives a confident
+            # wrong answer.
+            pooled = []
+            try:
+                lib = library_stage.settings(cfg)
+                shelf = lib["path"]
+                for name in sorted(os.listdir(shelf)):
+                    if not re.match(r"^\d{4}-\d{2}$", name) or name == month:
+                        continue
+                    try:
+                        pooled += gaps_stage.harvest_durations(
+                            library_stage.read_month(
+                                shelf, name, lib.get("quarantine", ""),
+                                log=lambda *_a: None))
+                    except FileNotFoundError:
+                        continue
+            except Exception:
+                pooled = []
+            merged, gap_report = gaps_stage.apply(merged, cfg,
+                                                  arrivals=arrivals,
+                                                  pooled=pooled, log=say)
             if not gap_report.get("enabled"):
                 stage_cb("gaps", "skipped", "off in config")
             elif gap_report.get("over_threshold"):

@@ -72,13 +72,33 @@ DEFAULT_MAX_PASSES = 3
 
 # Passed to eudr_clean. Every one of these changes what is being asserted about
 # a plot, so they are opt-in and configured rather than assumed.
+# Passed to eudr_clean. Every one of these changes what is being asserted
+# about a plot, so each was decided rather than defaulted - see
+# docs/HPA1_EUDR_Processing_Settings_v1_0.md for the reasoning behind each.
+# The config can override any of them.
 DEFAULT_CLEAN = {
-    "hole_mode": None,
-    "fix_overlaps": False,
+    # Fill every hole. They are real - reserves and riparian strips a
+    # producer says they did not cut - but EUDR wants solid polygons and
+    # TRACES NT fills them anyway, so better it happens here and is recorded.
+    # The largest seen is 3.8 ha; this threshold swallows all of them.
+    "hole_mode": "fill",
+    "hole_threshold": 99999.0,
+    # Exact duplicate geometry only, in 0.5.6 - a producer exporting blocks
+    # that share constituent polygons.
+    "fix_overlaps": True,
+    # Purge slivers rather than convert them: they are artefacts of geometry
+    # repair, and converting them to points would declare them as plots.
     "convert_degenerate_to_points": False,
-    "convert_small_polygons": False,
-    "remove_proximate_vertices": False,
+    # The EUDR convention: a plot under 4 ha may be given as one coordinate.
+    "convert_small_polygons": True,
+    "clean_properties": True,
+    "pad_short_coordinates": True,
+    "remove_proximate_vertices": True,
+    "parallel": True,
 }
+
+# Findings reported but not enforced. See _split_findings.
+DEFAULT_SUPPRESS = ("2.1.2", "2.1.5")
 
 
 def settings(cfg) -> dict:
@@ -90,6 +110,7 @@ def settings(cfg) -> dict:
         "max_passes": int(lib.get("max_passes", DEFAULT_MAX_PASSES)),
         "country_iso2": lib.get("country_iso2") or None,
         "clean": {**DEFAULT_CLEAN, **(lib.get("clean") or {})},
+        "suppress": tuple(lib.get("suppress", DEFAULT_SUPPRESS) or ()),
     }
     out["path"] = os.path.abspath(os.path.expandvars(
         os.path.expanduser(out["path"])))
@@ -147,6 +168,25 @@ def months(root: str, quarantine: str = "") -> list[dict]:
     return out
 
 
+def _month_file(folder: str) -> str:
+    """The one harvest file in a folder, chosen rather than stumbled upon.
+
+    A validated file beats an unvalidated one, and a real month beats a
+    quarantined copy. Directory order is not an answer: "-UNVALIDATED" sorts
+    before "-pending", so taking the first match shelved last week's
+    unchecked month over the one that had just passed.
+    """
+    best, rank = "", 9
+    for name in sorted(os.listdir(folder)):
+        if not (name.startswith("harvest-") and name.endswith(".geojson")):
+            continue
+        r = (2 if "UNVALIDATED" in name else
+             3 if "QUARANTINED" in name else 1)
+        if r < rank:
+            best, rank = os.path.join(folder, name), r
+    return best
+
+
 def read_month(root: str, month: str, quarantine: str = "",
                log=print) -> list[dict]:
     """A month's geometry, from the library only.
@@ -184,11 +224,47 @@ def read_month(root: str, month: str, quarantine: str = "",
 
 # ──────────────────────────── the validate cycle ───────────────────────────
 
-def _split_findings(findings: list) -> tuple[list, list]:
-    req = [f for f in findings if str(f.get("error_type", "")).lower()
-           == "required"]
-    rec = [f for f in findings if f not in req]
-    return req, rec
+def _as_json_types(value):
+    """The same structure with tuples turned into lists.
+
+    Shapely hands back coordinates as tuples, and several stages build
+    geometry through it. Written to a file that difference disappears - JSON
+    has one kind of sequence - but the cleaner is handed the collection in
+    memory and checks the type, so a month that had been through geometry
+    repair failed on "'coordinates' must be a list, got tuple". It never
+    showed while the month was cleaned from a file on disk.
+    """
+    if isinstance(value, dict):
+        return {k: _as_json_types(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_as_json_types(v) for v in value]
+    return value
+
+
+def _split_findings(findings: list, suppress=()) -> tuple[list, list, list]:
+    """Required, recommended, and required-but-held.
+
+    A code in `suppress` is reported rather than enforced: it still appears,
+    but it does not send a month to quarantine. That is for rules we have
+    judged and decided to carry - 2.1.2 fires on the BC coast because
+    Natural Earth is accurate to about a kilometre and a cut block is two
+    hundred metres across; 2.1.5 fires because a month holds both countries,
+    which is a packaging question and not a fault in the data.
+
+    Held, not hidden. A suppressed finding nobody sees is a rule quietly
+    turned off.
+    """
+    codes = {str(c) for c in (suppress or ())}
+    req, held, rec = [], [], []
+    for f in findings:
+        required = str(f.get("error_type", "")).lower() == "required"
+        if required and str(f.get("error_code", "")) in codes:
+            held.append(f)
+        elif required:
+            req.append(f)
+        else:
+            rec.append(f)
+    return req, rec, held
 
 
 def _summarise(findings: list, log, indent="    ") -> None:
@@ -202,7 +278,7 @@ def _summarise(findings: list, log, indent="    ") -> None:
 
 
 def cycle(features: list[dict], max_passes: int, clean_opts: dict,
-          country_iso2: str | None = None, log=print) -> dict:
+          country_iso2: str | None = None, log=print, suppress=()) -> dict:
     """Validate, clean, validate again. Returns the outcome.
 
     Recommended findings never block. A warning that stops a month is a
@@ -216,14 +292,24 @@ def cycle(features: list[dict], max_passes: int, clean_opts: dict,
             "the EUDR libraries are not installed: {}.\n"
             "  pip install eudr_geojson eudr_clean".format(exc))
 
-    coll = {"type": "FeatureCollection", "features": list(features)}
+    # Once, at the door. Geometry built through shapely carries tuples, and
+    # the validator reads a tuple as "invalid geometry type" (1.2.1) - real
+    # findings that vanish the moment the month is written to a file, because
+    # json.dump turns every tuple into an array. April reported twelve of
+    # them against geometry nobody could find anything wrong with.
+    coll = {"type": "FeatureCollection",
+            "features": _as_json_types(list(features))}
     history, passes = [], 0
 
     for attempt in range(max_passes + 1):
         findings = validate_file(coll, country_iso2=country_iso2)
-        req, rec = _split_findings(findings)
+        req, rec, held = _split_findings(findings, suppress)
         log("  pass {}: {:,} required, {:,} recommended".format(
             attempt, len(req), len(rec)))
+        if held:
+            log("    {:,} required finding(s) held by configuration, not "
+                "enforced:".format(len(held)))
+            _summarise(held, log, indent="      ")
         if req:
             _summarise(req, log)
         history.append({"pass": attempt, "required": len(req),
@@ -244,7 +330,13 @@ def cycle(features: list[dict], max_passes: int, clean_opts: dict,
 
         log("  cleaning…")
         result = clean_file(coll, **clean_opts)
-        kept = result.get("valid_features") or []
+        # And on the way back. The cleaner builds geometry through shapely
+        # too - every polygon it converts to a point comes back with tuple
+        # coordinates - so without this the next pass reports them all as
+        # "invalid point shape" and cleans the whole month again to no
+        # purpose. February took three passes instead of one that way, each
+        # pass stripping vertices it did not need to.
+        kept = _as_json_types(result.get("valid_features") or [])
         failed = result.get("failed_features") or []
         if failed:
             log("  {:,} feature(s) the cleaner could not fix".format(
@@ -308,7 +400,8 @@ def build(root: str, month: str, features: list[dict], deliveries_path: str,
                "history": [], "skipped": True}
     else:
         out = cycle(features, opts["max_passes"], opts["clean"],
-                    opts["country_iso2"], log=log)
+                    opts["country_iso2"], log=log,
+                    suppress=opts.get("suppress", ()))
 
     d = _dirs(root, opts.get("quarantine", ""))
     state = "pending" if out["ok"] else "quarantine"
@@ -321,6 +414,17 @@ def build(root: str, month: str, features: list[dict], deliveries_path: str,
     else:
         dest = os.path.join(d["pending"], month)
     os.makedirs(dest, exist_ok=True)
+
+    # A month being staged again replaces the last attempt; it does not join
+    # it. Left to accumulate, a folder ends up holding both an old
+    # UNVALIDATED file and a new validated one - and promote then has to
+    # guess which is meant.
+    for name in os.listdir(dest):
+        if name.startswith("harvest-") and name.endswith(".geojson"):
+            try:
+                os.remove(os.path.join(dest, name))
+            except OSError:
+                pass
 
     # Named for what it is and what state it is in. `harvest.geojson` in a
     # folder somebody has moved says nothing; this says both.
@@ -417,8 +521,11 @@ def promote(root: str, month: str, who: str, force: bool = False,
         # Staged without being checked. Promoting it would put a month on the
         # shelf that nobody validated, and the shelf is what a lot resolves
         # against.
-        unchecked = [n for n in os.listdir(src) if "UNVALIDATED" in n]
-        if unchecked:
+        #
+        # Judged on the file that would actually be shelved, not on anything
+        # sharing the folder with it. A stale UNVALIDATED file left by an
+        # earlier run once blocked a month that had since been validated.
+        if "UNVALIDATED" in os.path.basename(_month_file(src) or ""):
             raise RuntimeError(
                 "{} was staged without validation and cannot be promoted.\n"
                 "  Re-run the month with validation on, or use --force if "
@@ -455,11 +562,16 @@ def promote(root: str, month: str, who: str, force: bool = False,
     # On the shelf a month is finished, so the file says so rather than
     # carrying the state it was in on the way there.
     final = os.path.join(dest, "harvest-{}.geojson".format(month))
+    chosen = _month_file(dest)
+    if chosen and chosen != final:
+        os.replace(chosen, final)
+    # Anything else claiming to be the month goes: one file on the shelf, so
+    # there is never a question about which one was declared from.
     for name in os.listdir(dest):
+        path = os.path.join(dest, name)
         if name.startswith("harvest-") and name.endswith(".geojson") \
-                and os.path.join(dest, name) != final:
-            os.replace(os.path.join(dest, name), final)
-            break
+                and path != final:
+            os.remove(path)
 
     mp = os.path.join(dest, "manifest.json")
     man = {}

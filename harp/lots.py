@@ -58,9 +58,10 @@ eleven times too deep and still look plausible.
 
 from __future__ import annotations
 
+import json as _json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 # The pulp groups a production lot is measured in.
@@ -256,7 +257,7 @@ def read_intake(root: str, until: str = "", submission: str = "",
     made can have gone into it. `submission` names one instead of taking the
     latest.
     """
-    loads, months = [], []
+    loads, months, empty = [], [], []
     for month, folder in intake_months(root):
         if until and month > until:
             continue
@@ -275,12 +276,181 @@ def read_intake(root: str, until: str = "", submission: str = "",
                 continue
             loads.extend(got)
             months.append((month, len(got)))
+        if not found:
+            empty.append(month)
+    if empty:
+        # Said out loud. A month that contributes nothing looks exactly like a
+        # month that is not there, and the walkback carries on either way -
+        # reaching further back for chips that should have come from here.
+        log("  no delivery record in: {}".format(", ".join(sorted(empty))))
     if months:
         log("{:,} delivery load(s) from {} month(s) of the intake "
             "library".format(len(loads), len(months)))
         log("  {}".format(", ".join("{} ({:,})".format(m, n)
                                     for m, n in sorted(months))))
     return loads
+
+
+def _one_block_once(feats: list, log=print) -> list:
+    """Collapse a block the months cleaned differently.
+
+    A plot is filed in every month whose window it covers, and each month is
+    cleaned on its own, so the same block comes back with a vertex here or
+    there removed: `95381` as 55.138 ha from July and 54.901 ha from May, a
+    fifth of a percent apart and lying on top of one another. Exact-geometry
+    keying cannot see those as one, and numbering them keeps 110 ha of
+    package where there are 55 ha of forest.
+
+    Collapsed only where all four agree - the same place, the same tier, all
+    but entirely overlapping, and within five percent on area. That leaves
+    alone what only looks similar: a 1.27 ha detection sitting inside a
+    20.5 ha registered block shares neither name nor tier, and a parcel and
+    the block within it differ on both.
+
+    The one kept is the one already sorted first, which is the closer species
+    match. Needs shapely; without it the plots are left as they are and
+    numbered instead.
+    """
+    try:
+        from shapely.geometry import shape
+    except ImportError:
+        log("    shapely is not installed, so blocks the months cleaned "
+            "differently cannot be recognised as one")
+        return feats
+
+    def area_of(props) -> float:
+        try:
+            return float(props.get("Area") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    by_place: dict = {}
+    for ft in feats:
+        props = ft.get("properties") or {}
+        by_place.setdefault(str(props.get("ProductionPlace") or ""),
+                            []).append(ft)
+
+    drop = set()
+    for place, group in by_place.items():
+        if not place or len(group) < 2:
+            continue
+        shapes = {}
+        for ft in group:
+            kind = (ft.get("geometry") or {}).get("type")
+            if kind in ("Polygon", "MultiPolygon"):
+                try:
+                    shapes[id(ft)] = shape(ft["geometry"])
+                except Exception:
+                    pass
+        for i, keep in enumerate(group):
+            if id(keep) in drop or id(keep) not in shapes:
+                continue
+            a, pa = shapes[id(keep)], keep["properties"]
+            for other in group[i + 1:]:
+                if id(other) in drop or id(other) not in shapes:
+                    continue
+                b, pb = shapes[id(other)], other["properties"]
+                if pa.get("harp_tier") != pb.get("harp_tier"):
+                    continue
+                ka, kb = area_of(pa), area_of(pb)
+                if not ka or not kb:
+                    continue
+                if abs(ka - kb) / max(ka, kb) > 0.05:
+                    continue
+                smaller = min(a.area, b.area)
+                if not smaller or not a.intersects(b):
+                    continue
+                if a.intersection(b).area / smaller < 0.95:
+                    continue
+                # The same ground. Keep the months it was reached through,
+                # and the routes, from both.
+                months = set(str(pa.get("harp_lot_month") or "").split("; "))
+                months |= set(str(pb.get("harp_lot_month") or "").split("; "))
+                pa["harp_lot_month"] = "; ".join(sorted(m for m in months
+                                                        if m))
+                via = set(str(pa.get("harp_lot_via") or "").split("; "))
+                via |= set(str(pb.get("harp_lot_via") or "").split("; "))
+                pa["harp_lot_via"] = "; ".join(sorted(v for v in via if v))
+                drop.add(id(other))
+
+    if drop:
+        log("    {} plot(s) were the same block cleaned differently in "
+            "another month and were carried once".format(len(drop)))
+    return [f for f in feats if id(f) not in drop]
+
+
+def _number_repeats(feats: list, log=print) -> int:
+    """Give every plot in the package a name of its own.
+
+    A place is numbered within its own month, so the same name in two months
+    is not the same ground - and sometimes plainly is not. SAMW-34 carried
+    `95381` as a 55.1 ha block in July and a 54.9 ha one in May, the same
+    block cleaned differently, and `A2297-0001` as a 20.5 ha registered block
+    in May and a 1.27 ha detection in July.
+
+    They are numbered rather than merged. Merging the first pair would be
+    right and the second wrong, and nothing in the data says which is which;
+    a reader can see two plots and judge, where a silent merge decides for
+    them. The first keeps the name it arrived with.
+    """
+    seen: dict = {}
+    renamed = 0
+    for ft in feats:
+        props = ft.get("properties") or {}
+        place = str(props.get("ProductionPlace") or "")
+        if not place:
+            continue
+        count = seen.get(place, 0) + 1
+        seen[place] = count
+        if count > 1:
+            props["ProductionPlace"] = "{}-{:04d}".format(place, count)
+            # Kept, so the mark it came from is still readable.
+            props.setdefault("harp_place_as_built", place)
+            renamed += 1
+    if renamed:
+        log("    {} plot(s) shared a name with another and were "
+            "numbered".format(renamed))
+    return renamed
+
+
+def _by_lot(walks: list) -> list:
+    """The walks for each lot id, largest first, in the order first seen.
+
+    A lot is often made in batches and written as a row each: SEN-289 is four
+    runs over nine days in January, COASTAL-2 four rows from March to August.
+    Each row is walked on its own terms - anchored at its own finish, covering
+    its own mass - because that is what actually happened, and no single
+    anchor speaks for a lot made in March and in August.
+
+    They are gathered here because the client holds one receipt per lot id,
+    and what the customer needs is every plot that could have fed that lot.
+    """
+    order, groups = [], {}
+    for w in walks:
+        key = w.lot.lot_id.upper()
+        if key not in groups:
+            order.append(key)
+            groups[key] = []
+        groups[key].append(w)
+    return [sorted(groups[k], key=lambda w: -w.lot.adt) for k in order]
+
+
+def _file_name(lot_id: str, taken: dict) -> str:
+    """A file name for this lot that no other lot in the run will take.
+
+    Harmac's July list holds SAMW-34 and Samw-34 - two lots, 52 Adt and 4
+    Adt, differing only in case. Windows treats those file names as one, so
+    the second package silently overwrote the first and what was left on disk
+    was the smaller lot under the larger one's name.
+
+    The id is kept exactly as the client wrote it; only a collision is
+    numbered, and the numbering says which came second rather than guessing
+    which is meant.
+    """
+    key = lot_id.upper()
+    seen = taken.get(key, 0)
+    taken[key] = seen + 1
+    return lot_id if not seen else "{}-{}".format(lot_id, seen + 1)
 
 
 def _is_delivery(name: str) -> bool:
@@ -293,7 +463,11 @@ def _is_delivery(name: str) -> bool:
     low = name.lower()
     if not low.endswith((".xlsx", ".xls", ".csv")):
         return False
-    return "delivery" in low and "log" not in low
+    # "deliver", not "delivery": a drop whose record had been saved as
+    # `deliveries.xlsx` was skipped entirely, and the month simply did not
+    # appear in the walkback. June went missing that way - eight months in
+    # the intake, six read, and nothing said so.
+    return "deliver" in low and "log" not in low
 
 
 def _dates(col):
@@ -705,7 +879,10 @@ def deliveries_for(lots: list, cfg, path: str = "", submission: str = "",
                        f=f)
 
 
-def pull_geometry(walks: list, cfg, root: str = "", log=print) -> dict:
+def pull_geometry(walks: list, cfg, root: str = "",
+                  provenance_profile: dict | None = None,
+                  details: dict | None = None,
+                  want_provenance: bool = False, log=print) -> dict:
     """Every plot each covered lot could have been made from, written as one
     package per lot.
 
@@ -762,67 +939,134 @@ def pull_geometry(walks: list, cfg, root: str = "", log=print) -> dict:
         log("  harp library build --month YYYY-MM   to prepare one")
         return out
 
-    for w in walks:
-        if not w.satisfied:
-            continue
-        feats = []
-        lot_suppliers = {str(k).strip().upper(): v
-                         for k, v in w.suppliers.items()}
-        reach = sorted(set(w.months) | {months_before(m, n) for m in w.months
-                                        for n in range(1, lag + 1)})
-        for m in reach:
-            back = m not in w.months
-            for ft in shelf.get(m, []):
-                props = ft.get("properties") or {}
-                via = lot_reaches(props, lot_suppliers, w.sources, back)
-                if not via:
-                    continue
-                feats.append({"type": "Feature",
-                              "geometry": ft.get("geometry"),
-                              "properties": {
-                                  **props,
-                                  "harp_lot": w.lot.lot_id,
-                                  "harp_lot_month": m,
-                                  # Which of the lot's suppliers this plot
-                                  # was reached through.
-                                  "harp_lot_via": "; ".join(via),
-                                  "harp_supplier_bdt": round(sum(
-                                      lot_suppliers.get(str(v).upper(), 0)
-                                      for v in via), 1),
-                                  **species_match(w.lot, props)}})
+    # Lot ids that differ only in case take the same file name on Windows.
+    written: dict = {}
+    for batches in _by_lot([w for w in walks if w.satisfied]):
+        lead = batches[0].lot
+        # Every supplier across the batches, with their tonnages added: the
+        # lot was fed by all of them, however its rows were written.
+        lot_suppliers: dict = {}
+        for w in batches:
+            for k, v in w.suppliers.items():
+                key = str(k).strip().upper()
+                lot_suppliers[key] = lot_suppliers.get(key, 0) + v
+
+        # Keyed by the plot itself, so a block reached by two batches is
+        # carried once. Where they disagree, the closer species match is kept
+        # and the routes are combined - the plot was reached both ways.
+        kept: dict = {}
+        for w in batches:
+            own = {str(k).strip().upper(): v for k, v in w.suppliers.items()}
+            reach = sorted(set(w.months) | {months_before(m, n)
+                                            for m in w.months
+                                            for n in range(1, lag + 1)})
+            for m in reach:
+                back = m not in w.months
+                for ft in shelf.get(m, []):
+                    props = ft.get("properties") or {}
+                    via = lot_reaches(props, own, w.sources, back)
+                    if not via:
+                        continue
+                    # Keyed by the ground itself. A plot is carried in every
+                    # month whose window it falls in, and the walkback reaches
+                    # back through months either side, so the same block is
+                    # met several times - the same geometry under the same
+                    # mark, from May and June and July. Keyed by month it was
+                    # kept once per month; keyed by the geometry it is kept
+                    # once, which is what it is.
+                    key = _json.dumps(ft.get("geometry"), sort_keys=True)
+                    match = species_match(w.lot, props)
+                    seen = kept.get(key)
+                    months_seen = {m}
+                    if seen is not None:
+                        was = set(seen["properties"]["harp_lot_via"].split("; "))
+                        via = sorted(was | set(via))
+                        months_seen |= set(
+                            str(seen["properties"].get("harp_lot_month")
+                                or "").split("; ")) - {""}
+                        better = (match.get("harp_lot_species_match") or -1) > (
+                            seen["properties"].get("harp_lot_species_match") or -1)
+                        if not better:
+                            props = seen["properties"]
+                            match = {k: seen["properties"][k] for k in match
+                                     if k in seen["properties"]}
+                    kept[key] = {"type": "Feature",
+                                 "geometry": ft.get("geometry"),
+                                 "properties": {
+                                     **props,
+                                     "harp_lot": lead.lot_id,
+                                     # Every month this ground was
+                                     # reached through.
+                                     "harp_lot_month": "; ".join(
+                                         sorted(months_seen)),
+                                     # Which of the lot's suppliers this plot
+                                     # was reached through.
+                                     "harp_lot_via": "; ".join(via),
+                                     "harp_supplier_bdt": round(sum(
+                                         lot_suppliers.get(str(v).upper(), 0)
+                                         for v in via), 1),
+                                     **match}}
+        feats = list(kept.values())
         # Best match first. Nothing is dropped for its species - most of it
         # comes from a raster that is right about eighty-six times in a
         # hundred, and a harvest area is a mix rather than one species - but
         # the areas whose mix is closest to the lot's lead the file.
         feats.sort(key=lambda g: -(g["properties"].get(
             "harp_lot_species_match") or -1))
+        feats = _one_block_once(feats, log=log)
+        _number_repeats(feats, log=log)
         if not feats:
             log("  {}: no geometry for any of its suppliers".format(
-                w.lot.lot_id))
+                lead.lot_id))
             continue
+        adt = sum(w.lot.adt for w in batches)
+        months = sorted({m for w in batches for m in w.months})
+        # A folder per lot. The package is one file today and will not stay
+        # that way - a lot is asked about as a lot, and everything answering
+        # for it belongs together rather than scattered through the outbox
+        # among every month's run folders.
+        name = _file_name(lead.lot_id, written)
+        package: dict = {"type": "FeatureCollection",
+                         "name": "harp_lot_{}".format(lead.lot_id)}
+        if want_provenance:
+            from . import provenance as provenance_stage
+            from . import __version__ as harp_version
+            package["provenance"] = provenance_stage.build(
+                lead, batches, feats,
+                (details or {}).get(lead.lot_id.upper()),
+                provenance_profile or {}, months, lot_suppliers,
+                harp_version=harp_version, log=log)
         path = io.write_json(
-            "{}/lot-{}.geojson".format(cfg.paths.outbox, w.lot.lot_id),
-            {"type": "FeatureCollection",
-             "name": "harp_lot_{}".format(w.lot.lot_id),
+            "{}/lots/{}/lot-{}.geojson".format(cfg.paths.outbox, name, name),
+            {**package,
              "metadata": {
-                 "lot": w.lot.lot_id, "customer": w.lot.customer,
-                 "produced": [str(w.lot.earliest), str(w.lot.latest)],
-                 "pulp_adt": round(w.lot.adt, 1),
-                 "walked_back_to": str(w.reached),
-                 "months": sorted(w.months),
-                 "suppliers": len(w.suppliers),
-                 "loads": len(w.deliveries),
+                 "lot": lead.lot_id, "customer": lead.customer,
+                 "produced": [str(min(w.lot.earliest for w in batches)),
+                              str(max(w.lot.latest for w in batches))],
+                 "pulp_adt": round(adt, 1),
+                 "batches": len(batches),
+                 "batch_adt": [round(w.lot.adt, 1) for w in batches],
+                 "walked_back_to": str(min(w.reached for w in batches)),
+                 "months": months,
+                 "suppliers": len(lot_suppliers),
+                 "loads": sum(len(w.deliveries) for w in batches),
                  "features": len(feats),
                  "note": ("every harvest area that could have entered through "
                           "a delivery in this lot's walkback window. The chips "
                           "were mixed before use, so which of these fed this "
-                          "lot cannot be narrowed further.")},
+                          "lot cannot be narrowed further."
+                          + ("" if len(batches) == 1 else
+                             " The lot was made in {} runs, each walked back "
+                             "from its own finish; this is the union of "
+                             "them.".format(len(batches))))},
              "features": feats})
         out["written"].append(path)
-        log("  {:<12}{:>7,} feature(s)  {} supplier(s)".format(
-            w.lot.lot_id, len(feats), len(w.suppliers)))
+        log("  {:<12}{:>7,} feature(s)  {} supplier(s){}".format(
+            lead.lot_id, len(feats), len(lot_suppliers),
+            "" if len(batches) == 1 else
+            "  ({} runs, {:,.0f} Adt)".format(len(batches), adt)))
     log("")
-    log("{} lot package(s) written to {}".format(len(out["written"]),
-                                                   cfg.paths.outbox))
+    log("{} lot package(s) written to {}".format(
+        len(out["written"]), os.path.join(cfg.paths.outbox, "lots")))
     out["ok"] = True
     return out
