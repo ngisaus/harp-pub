@@ -111,9 +111,35 @@ def _period(lot, details: dict, profile: dict) -> dict:
             "timezone": profile.get("timezone")}
 
 
+def _validation(checked: dict) -> dict:
+    """What the package was checked against, said once.
+
+    The reader wants to know it was checked and by what, not the findings -
+    those are ours to act on, and a list of them in a customer's document
+    invites a conversation about rules rather than about origin.
+    """
+    if not checked or not checked.get("checked"):
+        return {}
+    try:
+        from eudr_geojson import __version__ as checker
+    except Exception:
+        checker = ""
+    try:
+        from eudr_clean import __version__ as cleaner
+    except Exception:
+        cleaner = ""
+    return {
+        "standard": "NGIS EUDR geometry standard",
+        "validatedWith": "eudr_geojson {}".format(checker) if checker else None,
+        "cleanedWith": "eudr_clean {}".format(cleaner) if cleaner else None,
+        "result": "passed" if checked.get("ok") else "not passed",
+    }
+
+
 def build(lot, batches: list, features: list, details: dict,
           profile: dict, months: list, suppliers: dict,
-          harp_version: str = "", log=print) -> dict:
+          harp_version: str = "", validation: dict | None = None,
+          log=print) -> dict:
     """The record for one lot."""
     details = details or {}
     profile = profile or {}
@@ -203,6 +229,7 @@ def build(lot, batches: list, features: list, details: dict,
                 1 for f in features
                 if (f.get("properties") or {}).get("harp_estimated")),
             "coverageDescription": profile.get("coverage_description"),
+            "validation": _validation(validation or {}),
         },
         "supportingEvidence": profile.get("supporting_evidence"),
     }

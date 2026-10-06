@@ -2,7 +2,7 @@
 
 # HARP — Harvest Area Resolution Pipeline
 
-**Version 0.52.0** · 28 September 2026 · see `VERSION.md` for what changed
+**Version 0.53.4** · 28 September 2026 · see `VERSION.md` for what changed
 
 HARP aggregates likely harvest areas associated with timber log and wood chip purchases by Harmac Pacific.
 

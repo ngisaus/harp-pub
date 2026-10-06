@@ -47,6 +47,118 @@ parts, so nothing about what is searched changes; each batch is a job of its
 own and their detections are read together. A month that fits is sent as it
 is, in one piece, as before.
 
+## 0.53.4 — plot names are made unique after the cleaning, not before
+
+Two plots in GLAT-156 and HAN-265 were both called AA589-0001_002: 12 ha and
+50 ha, on ground that does not overlap at all.
+
+Cleaning makes names of its own. Exploding a multipolygon numbers its parts
+_001, _002, and one of those can land on a name that already exists. The
+numbering pass ran before the clean, so it never saw them.
+
+It runs last now. And it looks for a free name rather than taking the next
+number on the assumption it is free, which was the second half of the same
+fault.
+
+Worth knowing why so many need numbering at all: a producer numbers the parts
+of a declared area within its own month, so part _001 of a mark in May is not
+the same ground as part _001 in June. GLAT-156 spans three months, and 46 of
+its 49 colliding pairs are different ground under one name.
+
+## 0.53.3 — a package does not thin vertices a second time
+
+The library's geometry is cleaned when the month is built. With 0.53.2 making
+every package clean as well, the same boundaries were thinned again - and
+again on every rerun, compounding each time. One run reported fifteen features
+losing between two and 431 vertices apiece, on geometry that had already been
+through the same pass.
+
+The package now cleans with `remove_proximate_vertices` off. What it needs
+from a cleaning pass is the holes opened and any duplicate the union
+introduced removed; the producer's boundaries do not want moving twice.
+
+A month is unchanged.
+
+## 0.53.2 — a lot package is cleaned whether or not anything required it
+
+0.53.1 set `hole_mode: fill_or_split` in both configs, and the three packages
+rebuilt against it still carried their holes. The setting was never reached:
+the cycle only cleaned when a Required finding was standing, and after the two
+agreed suppressions none was. A hole is a recommendation, not a requirement,
+so a package with nothing required of it went out uncleaned.
+
+`cycle()` takes `always_clean`, and the lot path sets it. One cleaning pass
+now runs on every package regardless. A month is unchanged: it cleans when
+something requires it, as before.
+
+This change was written when 0.53.0 was prepared and was not packaged with
+it, which is why the config landed without the code that reads it.
+
+## 0.53.1 — holes above the threshold are cut open rather than left
+
+The client returned lot packages over holes in the geometry. `hole_mode` was
+`fill`, which fills a hole below `hole_threshold` and leaves anything larger
+alone, so an 18.4 ha reserve inside a 65 ha block survived into GLAT-156.
+
+Both configs now use `fill_or_split`. Below the threshold a hole is filled, as
+before. Above it the block is cut open with a five metre corridor to its
+nearest edge: the ring opens, the parts overlap nowhere, and the ground given
+up is about a hundred square metres rather than the eighteen hectares filling
+would have declared.
+
+Requires eudr_clean 0.5.8.
+
+## 0.53.0 — a lot package is checked the way a month is
+
+GLAT-156 came back from an outside check with 140 overlapping plots. Most are
+Mosaic's declared blocks overlapping each other, which is their export and
+theirs to correct. Thirty-three were ours.
+
+**A month can only see itself.** The month build drops a detection sitting
+half or more inside an area the producer declared that month - the same
+harvest, and the producer's word for where they cut beats a satellite's
+reading of it. A block Mosaic declared in June and a detection of that same
+ground in July were each correct in their own month, and only meet in a
+package, which is the first place several months sit together. Nothing
+re-checked there.
+
+The same test now runs over the finished package, across every month in it.
+GLAT-156 goes from 1,137 plots to 1,104.
+
+**And the package is now validated and cleaned before it is written** -
+validate, clean, validate again, with the library's own settings, passes and
+suppressions. A package is what reaches a customer, so it is held to the
+standard the library is held to. A package that does not pass is written to
+`lots/failed/` with `-FAILED` in its name, so it cannot be sent by reaching
+for the obvious file.
+
+The provenance record says it was checked, against what, and whether it
+passed. Not the findings - those are ours to act on, and a list of them in a
+customer's document invites a conversation about rules rather than about
+origin.
+
+**The log said one month while reading three.** It names the months the
+walkback touched, and reads those plus the months it reaches back into for
+plots that arrived later. The two it did not name held 417 of GLAT-156's
+1,137 plots, including every declared area the detections were overlapping -
+which is how this stayed hidden, and what sent the first investigation to the
+wrong file.
+
+## 0.52.1 — a blank cell is blank, and a lot keeps its customer
+
+GLAT-156's record went out naming its end user as "nan".
+
+Two faults behind it. A blank in a spreadsheet arrives as a float nan, which
+is truthy, so `str(value or "")` yields the literal string. Cells are read
+through a helper now that treats nan, NaT and None as empty, and a real zero
+as a zero.
+
+And the lot is named for its largest run, but a field that run left blank is
+still the lot's. GLAT-156 is two rows: the larger carries 321.7 Adt and no end
+user, the smaller 298.7 Adt and Glatfelter UK. Named for the larger alone, the
+record had no customer at all. The lot now takes its customer and its
+specification from whichever run has one.
+
 ## 0.52.0 — a clearing inside a town is not a harvest
 
 A change detection inside a broad search area finds any disturbance, and a

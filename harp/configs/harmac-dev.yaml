@@ -77,7 +77,18 @@ sources:
     # Passed to eudr_clean. Every one of these changes what is being asserted
     # about a plot. See docs/HPA1_EUDR_Processing_Settings_v1_0.md.
     clean:
-      hole_mode: fill
+      # Fill a hole below the threshold; cut the rest open.
+      #
+      # A reserve of a few hundred square metres is rounding, and filling it
+      # declares almost nothing. An 18 ha reserve inside a 65 ha block is not:
+      # filling declares ground the producer says was not cut, and emitting
+      # the hole as its own plot declares that ground twice. Above the
+      # threshold the block is cut open with a five metre corridor to its
+      # edge, which does neither and costs about a hundred square metres.
+      #
+      # The client returned lot packages over holes in the geometry. Needs
+      # eudr_clean 0.5.8 or later.
+      hole_mode: fill_or_split
       hole_threshold: 99999.0
       fix_overlaps: true
       convert_degenerate_to_points: false

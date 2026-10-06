@@ -278,11 +278,19 @@ def _summarise(findings: list, log, indent="    ") -> None:
 
 
 def cycle(features: list[dict], max_passes: int, clean_opts: dict,
-          country_iso2: str | None = None, log=print, suppress=()) -> dict:
+          country_iso2: str | None = None, log=print, suppress=(),
+          always_clean: bool = False) -> dict:
     """Validate, clean, validate again. Returns the outcome.
 
     Recommended findings never block. A warning that stops a month is a
     warning somebody switches off.
+
+    With `always_clean`, one cleaning pass runs even where nothing required
+    it. A lot package is what reaches a customer: Harmac returned files over
+    holes in the geometry, and a hole is a recommendation rather than a
+    requirement, so a package with nothing required of it was going out
+    uncleaned. Holes are the cleaner's to fill - filling them here as well
+    would be the same rule kept in two places.
     """
     try:
         from eudr_geojson import validate_file
@@ -315,10 +323,12 @@ def cycle(features: list[dict], max_passes: int, clean_opts: dict,
         history.append({"pass": attempt, "required": len(req),
                         "recommended": len(rec)})
 
-        if not req:
+        if not req and not (always_clean and passes == 0):
             return {"ok": True, "features": coll["features"], "passes": passes,
                     "required": 0, "recommended": len(rec),
                     "findings": rec, "history": history}
+        if not req:
+            log("  nothing required, cleaning once anyway")
 
         if attempt == max_passes:
             # Out of passes with Required findings still standing. Not a

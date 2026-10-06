@@ -1561,6 +1561,40 @@ def _lot_square(lon, lat, side, place, tier="P1a", area=None):
                            "harp_lot_via": "CWI"}}
 
 
+def test_a_detection_the_producer_already_declared_is_dropped_across_months():
+    """The month build drops a detection half or more inside an area the
+    producer declared that month. A month can only see itself: a block Mosaic
+    declared in June and a detection of the same ground in July were each
+    correct in their own month and only meet in the package. GLAT-156 carried
+    thirty-three of them."""
+    from harp.lots import _drop_inside_declared
+    declared = _lot_square(-125.0, 50.0, 0.01, "MOSAIC-1", tier="P1d")
+    declared["properties"]["harp_geometry_kind"] = "producer_declared"
+    declared["properties"]["harp_lot_month"] = "2026-06"
+    # a detection of the same ground, found in a later month
+    inside = _lot_square(-125.001, 50.001, 0.006, "DSI-1", tier="P3b")
+    inside["properties"]["harp_lot_month"] = "2026-07"
+    # and one that only clips its edge, which is real ground we saw
+    edge = _lot_square(-125.0095, 50.0, 0.006, "DSI-2", tier="P3b")
+    edge["properties"]["harp_lot_month"] = "2026-07"
+    out = _drop_inside_declared([declared, inside, edge],
+                                log=lambda *_a: None)
+    kept = [f["properties"]["ProductionPlace"] for f in out]
+    assert "DSI-1" not in kept          # the producer already said so
+    assert "DSI-2" in kept              # a third inside is not the same plot
+    assert "MOSAIC-1" in kept           # the declaration itself always stays
+
+
+def test_a_registered_block_is_not_dropped_by_a_declaration():
+    """Only detections. A registered cut block is a tenure, not a reading."""
+    from harp.lots import _drop_inside_declared
+    declared = _lot_square(-125.0, 50.0, 0.01, "MOSAIC-1", tier="P1d")
+    declared["properties"]["harp_geometry_kind"] = "producer_declared"
+    block = _lot_square(-125.001, 50.001, 0.006, "A2297", tier="P1a")
+    out = _drop_inside_declared([declared, block], log=lambda *_a: None)
+    assert len(out) == 2
+
+
 def test_a_block_the_months_cleaned_differently_is_carried_once():
     """Each month is cleaned on its own, so the same block comes back with a
     vertex here or there removed - 95381 as 55.138 ha from July and 54.901 ha
@@ -1611,6 +1645,8 @@ def test_every_plot_in_a_package_has_a_name_of_its_own():
     assert names == ["95381", "95381-0002", "A2297-0001", "ALONE",
                      "95381-0003"]
     assert len(set(names)) == len(names)
+
+
     # the first keeps what it arrived with, and the mark stays readable
     assert "harp_place_as_built" not in feats[0]["properties"]
     assert feats[1]["properties"]["harp_place_as_built"] == "95381"
@@ -1665,6 +1701,20 @@ def test_a_declared_area_in_a_town_is_not_overruled():
     registered = _found(49.26, -123.12, tier="P1a", kind="cut_block")
     assert not detect._drop_built_up([declared, registered],
                                      log=lambda *_a: None)
+
+
+def test_numbering_finds_a_free_name_rather_than_the_next_one():
+    """A name built here can collide with one that already exists. Taking the
+    next number on the assumption it is free is how two plots ended up called
+    AA589-0001_002-0002, 12 ha and 50 ha, on different ground."""
+    from harp.lots import _number_repeats
+    feats = [{"properties": {"ProductionPlace": p}} for p in
+             ("X", "X", "X", "X-0002", "Y")]
+    _number_repeats(feats, log=lambda *_a: None)
+    names = [f["properties"]["ProductionPlace"] for f in feats]
+    assert len(set(names)) == len(names)
+    assert names[0] == "X"                       # the first keeps its name
+    assert names[3] == "X-0002-0002"             # the one already taken moves
 
 
 def test_a_pdf_reaches_the_sorter_at_all():
@@ -1819,6 +1869,42 @@ def test_a_thin_month_measures_from_the_library_instead():
                  pooled=[300] * 50, log=lambda *a: said.append(" ".join(a)))
     assert "the library" in " ".join(said)
     assert f["properties"]["HarvestStartDate"] == "2025-09-03"   # 300 back
+
+
+def test_a_blank_cell_does_not_become_the_word_nan():
+    """A blank in a spreadsheet arrives as a float nan, which is truthy, so
+    `str(value or "")` yields the literal "nan". GLAT-156's record went to the
+    customer with "nan" as the end user's name."""
+    from harp.lots import _text
+    assert _text(float("nan")) == ""
+    assert _text(None) == ""
+    assert _text("nan") == ""
+    assert _text("NaT") == ""
+    assert _text("  GLATFELTER UK  ") == "GLATFELTER UK"
+    assert _text(0) == "0"                 # a real zero is not a blank
+
+
+def test_a_lot_takes_a_field_from_whichever_run_has_it():
+    """The lot is named for its largest run, but a field the largest run left
+    blank is still the lot's: GLAT-156's larger row carries no end user and
+    its smaller one says Glatfelter UK."""
+    from dataclasses import replace
+    from datetime import datetime as dt
+    from harp.lots import Lot
+
+    def row(adt, customer):
+        return Lot(lot_id="GLAT-156", earliest=dt(2026, 7, 18),
+                   latest=dt(2026, 7, 21), adt=adt,
+                   species={"DFIR": 0.01, "HEMBAL": 0.17, "RCEDAR": 0.82},
+                   spec_name="K10 FB", customer=customer)
+
+    batches = sorted([row(298.7, "GLATFELTER UK"), row(321.7, "")],
+                     key=lambda l: -l.adt)
+    lead = replace(batches[0],
+                   customer=next((b.customer for b in batches if b.customer),
+                                 ""))
+    assert lead.adt == 321.7                 # still named for the larger run
+    assert lead.customer == "GLATFELTER UK"  # and still has its customer
 
 
 def test_a_lot_made_in_runs_keeps_its_runs():

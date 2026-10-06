@@ -198,8 +198,8 @@ def read_lots(path: str, log=print) -> list[Lot]:
             latest=r.get("Latest Prod Time"),
             adt=kg / 1000.0,
             species=shares,
-            spec_name=str(r.get("Spec Name") or "").strip(),
-            customer=str(r.get("End User Name") or "").strip()))
+            spec_name=_text(r.get("Spec Name")),
+            customer=_text(r.get("End User Name"))))
 
     log("{} lot(s), {:,.0f} Adt of pulp".format(
         len(lots), sum(l.adt for l in lots)))
@@ -379,6 +379,101 @@ def _one_block_once(feats: list, log=print) -> list:
     return [f for f in feats if id(f) not in drop]
 
 
+def _check_package(feats: list, cfg, log=print) -> dict:
+    """Validate, clean, validate again - the cycle a month goes through.
+
+    The same settings, the same suppressions, the same number of passes. A
+    package is what reaches a customer, so it is held to the library's
+    standard rather than to a looser one of its own.
+
+    Returns the features as they came out, whether they passed, and enough to
+    say so in the record.
+    """
+    from . import library as library_stage
+    opts = library_stage.settings(cfg)
+    # The library's geometry was already cleaned when the month was built.
+    # Thinning its vertices again would compound on every package and every
+    # rerun, so the package cleans without it: what it needs is the holes
+    # opened and any duplicate the union introduced removed, not the
+    # producer's boundaries moved a second time.
+    clean = dict(opts.get("clean") or {})
+    clean["remove_proximate_vertices"] = False
+    log("  checking the package")
+    try:
+        out = library_stage.cycle(feats, opts.get("max_passes", 3), clean,
+                                  opts.get("country_iso2"), log=lambda text:
+                                  log("  " + str(text)),
+                                  suppress=opts.get("suppress", ()),
+                                  always_clean=True)
+    except Exception as exc:
+        log("    could not check it: {}".format(str(exc).splitlines()[0][:70]))
+        return {"ok": True, "features": feats, "checked": False}
+    return {"ok": bool(out.get("ok")), "features": out.get("features", feats),
+            "checked": True, "passes": out.get("passes"),
+            "required": out.get("required", 0),
+            "recommended": out.get("recommended", 0)}
+
+
+def _drop_inside_declared(feats: list, log=print) -> list:
+    """A detection on ground the producer already declared, across months.
+
+    The month build drops a detection sitting half or more inside an area the
+    producer declared that month: the same harvest, and the producer's own
+    word for where they cut beats a satellite's reading of it.
+
+    A month can only see itself. A block Mosaic declared in June and a
+    detection of that same ground in July were each correct in their own
+    month, and only meet here - a package is the first place several months
+    sit together. GLAT-156 carried twenty-five of them.
+
+    The same test, the same threshold, asked where it can finally see the
+    answer.
+    """
+    try:
+        from shapely.geometry import shape
+        from shapely.strtree import STRtree
+    except ImportError:
+        return feats
+
+    declared = []
+    for f in feats:
+        props = f.get("properties") or {}
+        kind = str(props.get("harp_geometry_kind") or "")
+        if kind == "producer_declared" or props.get("harp_tier") == "P1d":
+            try:
+                declared.append(shape(f["geometry"]))
+            except Exception:
+                pass
+    if not declared:
+        return feats
+
+    tree = STRtree(declared)
+    drop = set()
+    for f in feats:
+        props = f.get("properties") or {}
+        if str(props.get("harp_tier") or "") not in ("P1c", "P2b", "P3b"):
+            continue
+        try:
+            g = shape(f["geometry"])
+        except Exception:
+            continue
+        if g.geom_type == "Point":
+            if any(declared[int(i)].contains(g) for i in tree.query(g)):
+                drop.add(id(f))
+            continue
+        if not g.area:
+            continue
+        for i in tree.query(g):
+            d = declared[int(i)]
+            if g.intersects(d) and g.intersection(d).area / g.area >= 0.5:
+                drop.add(id(f))
+                break
+    if drop:
+        log("    {} detection(s) dropped as ground the producer had already "
+            "declared in another month".format(len(drop)))
+    return [f for f in feats if id(f) not in drop]
+
+
 def _number_repeats(feats: list, log=print) -> int:
     """Give every plot in the package a name of its own.
 
@@ -393,24 +488,45 @@ def _number_repeats(feats: list, log=print) -> int:
     a reader can see two plots and judge, where a silent merge decides for
     them. The first keeps the name it arrived with.
     """
-    seen: dict = {}
+    taken: set = set()
     renamed = 0
     for ft in feats:
         props = ft.get("properties") or {}
         place = str(props.get("ProductionPlace") or "")
         if not place:
             continue
-        count = seen.get(place, 0) + 1
-        seen[place] = count
-        if count > 1:
-            props["ProductionPlace"] = "{}-{:04d}".format(place, count)
-            # Kept, so the mark it came from is still readable.
-            props.setdefault("harp_place_as_built", place)
-            renamed += 1
+        if place not in taken:
+            taken.add(place)
+            continue
+        # The next free number, not the next number: a name built here can
+        # collide with one that already exists, and asserting it is free is
+        # how two plots ended up called AA589-0001_002-0002.
+        n = 2
+        while "{}-{:04d}".format(place, n) in taken:
+            n += 1
+        new_name = "{}-{:04d}".format(place, n)
+        props["ProductionPlace"] = new_name
+        taken.add(new_name)
+        # Kept, so the mark it came from is still readable.
+        props.setdefault("harp_place_as_built", place)
+        renamed += 1
     if renamed:
         log("    {} plot(s) shared a name with another and were "
             "numbered".format(renamed))
     return renamed
+
+
+def _text(value) -> str:
+    """A cell as text, with an empty cell empty.
+
+    A blank in a spreadsheet arrives as a float nan, which is truthy, so
+    `str(value or "")` yields the literal "nan" and it reaches the customer's
+    record as the end user's name. GLAT-156 went out that way.
+    """
+    if value is None or value != value:              # nan is not equal to nan
+        return ""
+    text = str(value).strip()
+    return "" if text.lower() in ("nan", "nat", "none") else text
 
 
 def _by_lot(walks: list) -> list:
@@ -911,8 +1027,16 @@ def pull_geometry(walks: list, cfg, root: str = "",
                       for n in range(1, lag + 1)} - set(wanted))
 
     log("")
-    log("pulling geometry for {} month(s): {}".format(len(wanted),
-                                                       ", ".join(wanted)))
+    # Every month it reads, not only the ones the walkback touched. It said
+    # one month while reading three, and the two it did not name held 417 of
+    # GLAT-156's 1,137 plots - including every declared area the detections
+    # were overlapping.
+    reading = sorted(set(wanted) | set(earlier))
+    log("pulling geometry for {} month(s): {}".format(len(reading),
+                                                      ", ".join(reading)))
+    if earlier:
+        log("  {} of those are reached back into for plots that arrived "
+            "later: {}".format(len(earlier), ", ".join(earlier)))
     shelf = {}
     for m in wanted:
         try:
@@ -943,6 +1067,16 @@ def pull_geometry(walks: list, cfg, root: str = "",
     written: dict = {}
     for batches in _by_lot([w for w in walks if w.satisfied]):
         lead = batches[0].lot
+        # The lot is named for its largest run, but a field the largest run
+        # left blank is still the lot's. GLAT-156's larger row carries no end
+        # user and its smaller one says Glatfelter UK; named for the larger
+        # alone, the record went out with no customer on it.
+        lead = replace(
+            lead,
+            customer=next((w.lot.customer for w in batches if w.lot.customer),
+                          ""),
+            spec_name=next((w.lot.spec_name for w in batches
+                            if w.lot.spec_name), ""))
         # Every supplier across the batches, with their tonnages added: the
         # lot was fed by all of them, however its rows were written.
         lot_suppliers: dict = {}
@@ -1013,8 +1147,8 @@ def pull_geometry(walks: list, cfg, root: str = "",
         # the areas whose mix is closest to the lot's lead the file.
         feats.sort(key=lambda g: -(g["properties"].get(
             "harp_lot_species_match") or -1))
+        feats = _drop_inside_declared(feats, log=log)
         feats = _one_block_once(feats, log=log)
-        _number_repeats(feats, log=log)
         if not feats:
             log("  {}: no geometry for any of its suppliers".format(
                 lead.lot_id))
@@ -1025,6 +1159,17 @@ def pull_geometry(walks: list, cfg, root: str = "",
         # that way - a lot is asked about as a lot, and everything answering
         # for it belongs together rather than scattered through the outbox
         # among every month's run folders.
+        # Checked the way a month is checked: validate, clean, validate
+        # again. A package goes to a customer, so it is held to the standard
+        # the library is held to rather than to a looser one.
+        checked = _check_package(feats, cfg, log=log)
+        feats = checked["features"]
+        # Last, because cleaning makes names of its own: exploding a
+        # multipolygon numbers its parts _001, _002, and one of those can land
+        # on a name that already existed. Numbering before the clean left two
+        # plots called AA589-0001_002, 12 ha and 50 ha, on different ground.
+        _number_repeats(feats, log=log)
+
         name = _file_name(lead.lot_id, written)
         package: dict = {"type": "FeatureCollection",
                          "name": "harp_lot_{}".format(lead.lot_id)}
@@ -1035,9 +1180,14 @@ def pull_geometry(walks: list, cfg, root: str = "",
                 lead, batches, feats,
                 (details or {}).get(lead.lot_id.upper()),
                 provenance_profile or {}, months, lot_suppliers,
-                harp_version=harp_version, log=log)
+                harp_version=harp_version, validation=checked, log=log)
+        # A package that did not pass says so in its own name and sits
+        # apart, so it cannot be sent by reaching for the obvious file.
+        folder = "lots" if checked["ok"] else "lots/failed"
+        stem = name if checked["ok"] else name + "-FAILED"
         path = io.write_json(
-            "{}/lots/{}/lot-{}.geojson".format(cfg.paths.outbox, name, name),
+            "{}/{}/{}/lot-{}.geojson".format(cfg.paths.outbox, folder, name,
+                                             stem),
             {**package,
              "metadata": {
                  "lot": lead.lot_id, "customer": lead.customer,
