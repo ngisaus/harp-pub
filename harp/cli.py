@@ -949,11 +949,15 @@ def cmd_lot(cfg, args) -> int:
         profile = provenance.load_profile(
             args.profile or _provenance_profile(cfg), log=_log)
         sheets = _lot_details(cfg, log=_log)
+        advices = _shipment_advices(cfg, log=_log)
+        if advices:
+            _log("  {} shipment advice(s) in the intake".format(len(advices)))
         _log("  {} lot details sheet(s) in the intake".format(len(sheets)))
     result = lots_stage.pull_geometry(walks, cfg,
                                       args.library or opts["path"],
                                       provenance_profile=profile,
                                       details=sheets,
+                                      advices=advices,
                                       want_provenance=getattr(
                                           args, "provenance", False),
                                       log=_log)
@@ -970,6 +974,34 @@ def _provenance_profile(cfg) -> str:
     # The one packaged with harp, so a fresh checkout has something to read.
     return os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "reference", "provenance.yaml")
+
+
+def _shipment_advices(cfg, log=print) -> dict:
+    """Every shipment advice in the intake, by lot id.
+
+    Read across all months rather than the lot's own: an advice is filed
+    where the lot was produced, but a lot made in July ships in August and
+    its advice arrives later still.
+    """
+    from harp import package, shipment_advice
+    root = str(getattr(getattr(cfg, "paths", None), "intake", "") or "")
+    out: dict = {}
+    if not os.path.isdir(root):
+        return out
+    for month in sorted(os.listdir(root)):
+        folder = os.path.join(root, month)
+        if not os.path.isdir(folder):
+            continue
+        for sub in sorted(os.listdir(folder)):
+            drop = os.path.join(folder, sub)
+            if not os.path.isdir(drop):
+                continue
+            for item in package.sort_package(drop).get("shipment_advice", []):
+                got = shipment_advice.read(item.path, log=log)
+                lot = str(got.get("lot") or "").strip().upper()
+                if lot:
+                    out.setdefault(lot, got)
+    return out
 
 
 def _lot_details(cfg, log=print) -> dict:

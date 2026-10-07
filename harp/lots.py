@@ -998,6 +998,7 @@ def deliveries_for(lots: list, cfg, path: str = "", submission: str = "",
 def pull_geometry(walks: list, cfg, root: str = "",
                   provenance_profile: dict | None = None,
                   details: dict | None = None,
+                  advices: dict | None = None,
                   want_provenance: bool = False, log=print) -> dict:
     """Every plot each covered lot could have been made from, written as one
     package per lot.
@@ -1180,7 +1181,8 @@ def pull_geometry(walks: list, cfg, root: str = "",
                 lead, batches, feats,
                 (details or {}).get(lead.lot_id.upper()),
                 provenance_profile or {}, months, lot_suppliers,
-                harp_version=harp_version, validation=checked, log=log)
+                harp_version=harp_version, validation=checked,
+                advice=(advices or {}).get(lead.lot_id.upper()), log=log)
         # A package that did not pass says so in its own name and sits
         # apart, so it cannot be sent by reaching for the obvious file.
         folder = "lots" if checked["ok"] else "lots/failed"

@@ -136,10 +136,36 @@ def _validation(checked: dict) -> dict:
     }
 
 
+def _shipment(advice: dict) -> dict:
+    """What the mill's advice says about the shipment.
+
+    The six references the record could not carry until now - the invoice,
+    the customer's order, the vessel, where it went, when it sailed, and the
+    mark the customer knows it by. They are on the shipping paperwork rather
+    than in anything else the intake holds, which is why they were absent.
+    """
+    if not advice:
+        return {}
+    return {
+        "shippedOn": advice.get("ship_date"),
+        "invoiceNumber": advice.get("invoice_no"),
+        "customerOrder": advice.get("customer_po")
+                         or advice.get("sales_order"),
+        "customerMark": advice.get("customer_mark"),
+        "vessel": advice.get("voyage_code"),
+        "voyageNumber": advice.get("voyage_no"),
+        "destination": advice.get("ship_to"),
+        "shippedQuantity": {"value": advice.get("admt"), "unit": "ADMT"}
+                           if advice.get("admt") else None,
+        "grossWeight": {"value": advice.get("gross_kg"), "unit": "kg"}
+                       if advice.get("gross_kg") else None,
+    }
+
+
 def build(lot, batches: list, features: list, details: dict,
           profile: dict, months: list, suppliers: dict,
           harp_version: str = "", validation: dict | None = None,
-          log=print) -> dict:
+          advice: dict | None = None, log=print) -> dict:
     """The record for one lot."""
     details = details or {}
     profile = profile or {}
@@ -186,6 +212,7 @@ def build(lot, batches: list, features: list, details: dict,
             "airDryPercent": details.get("air_dry_pct"),
             "storage": {"warehouse": details.get("warehouse"),
                         "bay": details.get("bay")},
+            "shipment": _shipment(advice or {}),
         },
         "product": {
             "description": profile.get("product_description"),

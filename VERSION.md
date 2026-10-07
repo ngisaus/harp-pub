@@ -47,6 +47,42 @@ parts, so nothing about what is searched changes; each batch is a job of its
 own and their detections are read together. A month that fits is sent as it
 is, in one piece, as before.
 
+## 0.54.0 — the record says where the lot went
+
+A lot package could say what a lot was made of and where the fibre came from,
+but nothing about the shipment: no invoice, no customer order, no vessel, no
+destination, no ship date. Those six are on the mill's shipping advice, which
+nothing read.
+
+`harp/shipment_advice.py` reads one. The sorter recognises it as
+`shipment_advice`, the advices are gathered across the whole intake - a lot
+made in July ships in August and its advice arrives later still - and the
+provenance record carries a `shipment` block for any lot that has one.
+
+**Half of them are scans**, printed and scanned rather than exported, with no
+text layer. Those are read through OCR and the result cached beside the file.
+`pytesseract` and `pdf2image` are optional: without them a scanned advice
+reads as empty and says so.
+
+What OCR made necessary, each found on a real sheet:
+
+- a decimal point read as a comma - an air-dry percentage of 93.7092 comes
+  back as 93,7092
+- the heading read as "Milli Shipment Advice", so a sheet is recognised by
+  two of its three title words plus an order number or a voyage rather than
+  by an exact match
+- the order number prefixed with a dash or an underscore and its label
+  printed "Order No,", so it is found by its shape - HP, six digits, a dash,
+  three - rather than by the label beside it
+- the customer mark mangled to "eae    en", so the lot is taken from the item
+  row, which is tabular and reads cleanly
+
+And three faults of the reading rather than the scanning: the title sits
+several hundred characters into the layout text, so a short search window
+missed it; the right-hand address column was sliced from the label's own
+column and cut the first letter off MARINETTE; and the address ran on into
+the voyage line below it.
+
 ## 0.53.4 — plot names are made unique after the cleaning, not before
 
 Two plots in GLAT-156 and HAN-265 were both called AA589-0001_002: 12 ha and

@@ -189,6 +189,22 @@ def classify(path: str) -> Item:
                 return item
         except Exception:
             pass
+
+        # Asked after the details sheet, because both are Crystal Reports
+        # sheets about one lot and the details sheet is the commoner of the
+        # two. Some advices arrive as a scan with no text layer, and reading
+        # one costs a few seconds of OCR, so it is asked last.
+        try:
+            from . import shipment_advice
+            if shipment_advice.looks_like(path):
+                item.kind = "shipment_advice"
+                item.note = ("the mill's record that one lot left: the order "
+                             "it shipped against, who it went to and where, "
+                             "the vessel, and the weight as loaded.")
+                return item
+        except Exception:
+            pass
+
         item.note = "could not read this file"
         return item
     upper = {c.upper() for c in cols}

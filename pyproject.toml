@@ -1,6 +1,6 @@
 [project]
 name = "harp"
-version = "0.53.4"
+version = "0.54.0"
 description = "Harvest Area Resolution Pipeline - resolves harvest geometry for EUDR due diligence"
 requires-python = ">=3.10"
 dependencies = [
@@ -24,6 +24,11 @@ geo = [
     "shapely>=2.0",
     "pyproj>=3.6",
     "geopandas>=0.14",
+]
+ocr = [
+    # Some shipment advices arrive as a scan rather than an export.
+    "pytesseract>=0.3.10",
+    "pdf2image>=1.17",
 ]
 pdf = [
     # Reading the mill's lot details sheets, for the provenance record.
