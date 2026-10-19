@@ -277,6 +277,65 @@ def _summarise(findings: list, log, indent="    ") -> None:
         log("{}{:>5}  other codes".format(indent, len(by) - 8))
 
 
+def _after_cleaning(feats: list[dict], log=print) -> list[dict]:
+    """Two things the cleaner leaves behind. Done once, where it is cheap.
+
+    `harp_area_ha` goes stale. A multipolygon the cleaner explodes gives every
+    part the parent's total area while `Area` holds the part's own, so a
+    27.8 ha figure sits beside an `Area` of 0.018 ha on the same feature -
+    427 of January's 872. `Area` is the field EUDR reads and the only one that
+    has to be right, so it is the one the other follows.
+
+    `ProductionPlace` stops being unique. The cleaner's suffixing strips an
+    existing `_NNN` and renumbers from `_001` within whatever operation is
+    running, so a second round collides with the first: January shipped
+    'AA545; F-0001_001' on both a polygon and a point. The collision belongs
+    to the cleaner and wants fixing there, but uniqueness is HARP's claim to
+    make, so HARP is what guarantees it rather than trusting the cleaner to.
+    """
+    areas = 0
+    for f in feats:
+        p = f.get("properties") or {}
+        a = p.get("Area")
+        if isinstance(a, (int, float)) and "harp_area_ha" in p \
+                and p["harp_area_ha"] != a:
+            p["harp_area_ha"] = a
+            areas += 1
+    if areas:
+        log("  {:,} feature(s) had harp_area_ha refreshed from Area".format(
+            areas))
+
+    # Every name first, then the renaming. Taking them as they come would
+    # hand a duplicate a number that a later feature already holds - the same
+    # mistake as assuming -0002 is free because -0001 was taken.
+    taken = {str((f.get("properties") or {}).get("ProductionPlace") or "")
+             for f in feats}
+    taken.discard("")
+    seen, renamed = set(), 0
+    for f in feats:
+        p = f.get("properties") or {}
+        name = str(p.get("ProductionPlace") or "")
+        if not name:
+            continue
+        if name not in seen:
+            seen.add(name)
+            continue
+        base = re.sub(r"_\d+$", "", name)
+        n = 1
+        while "{}_{:03d}".format(base, n) in taken:
+            n += 1
+        p["ProductionPlace"] = "{}_{:03d}".format(base, n)
+        taken.add(p["ProductionPlace"])
+        seen.add(p["ProductionPlace"])
+        renamed += 1
+        log("    {} was already used - this one is {}".format(
+            name, p["ProductionPlace"]))
+    if renamed:
+        log("  {:,} duplicate ProductionPlace value(s) renumbered".format(
+            renamed))
+    return feats
+
+
 def cycle(features: list[dict], max_passes: int, clean_opts: dict,
           country_iso2: str | None = None, log=print, suppress=(),
           always_clean: bool = False) -> dict:
@@ -346,7 +405,8 @@ def cycle(features: list[dict], max_passes: int, clean_opts: dict,
         # "invalid point shape" and cleans the whole month again to no
         # purpose. February took three passes instead of one that way, each
         # pass stripping vertices it did not need to.
-        kept = _as_json_types(result.get("valid_features") or [])
+        kept = _after_cleaning(
+            _as_json_types(result.get("valid_features") or []), log)
         failed = result.get("failed_features") or []
         if failed:
             log("  {:,} feature(s) the cleaner could not fix".format(

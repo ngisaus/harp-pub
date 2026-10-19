@@ -714,13 +714,15 @@ def read_deliveries(path: str, log=print, groups: dict | None = None,
             "supplier": str(r.get("SUPPID") or "").strip(),
             "supplier_name": str(r.get("SUPP_NAME") or "").strip(),
             "source": str(r.get("SOURCEID") or "").strip(),
+            # The load, kept so the walk has a total order. See walk().
+            "load": str(r.get("LOADID") or "").strip(),
             "species": shares,
             "unsplit": not shares,
             "unweighed": unweighed,
             "derived": derived,
         })
 
-    rows.sort(key=lambda x: x["when"])
+    rows.sort(key=load_order)
     unsplit = sum(1 for r in rows if r["unsplit"])
     log("{:,} delivery load(s), {:,.0f} BDT".format(
         len(rows), sum(r["bdt"] for r in rows)))
@@ -761,6 +763,24 @@ def chips_required(lot: Lot, f: dict) -> dict:
     return out
 
 
+def load_order(d: dict) -> tuple:
+    """The order the walk takes loads in: arrival time, then LOADID.
+
+    The time alone is not an order. A third of the client's loads carry a
+    date with no time of day, and many more share a minute, so loads with
+    the same timestamp were taken in whatever order the delivery file listed
+    them. Shuffling the file changed the declared supplier set for about a
+    quarter of all lots - the same data, a different declaration, which is
+    not something a declaration can survive. LOADID is a unique number on
+    every load and breaks every tie.
+
+    The same order is what a walk run from the exported tables has to use to
+    reproduce this one: `event_time`, then `load_id`, both descending.
+    """
+    load = str(d.get("load") or "")
+    return (d["when"], len(load), load)
+
+
 def walk(lot: Lot, deliveries: list[dict], f: dict, log=None) -> Walk:
     """Back through the deliveries until twice the lot is covered.
 
@@ -787,7 +807,7 @@ def walk(lot: Lot, deliveries: list[dict], f: dict, log=None) -> Walk:
     # that walked forwards from the oldest - which satisfied every lot from
     # the start of the year and made them all look identical.
     before = sorted((d for d in deliveries if d["when"] <= lot.latest),
-                    key=lambda d: d["when"], reverse=True)
+                    key=load_order, reverse=True)
     for d in before:                    # newest first
         if d["bdt"] <= 0:
             # An unweighed load: its source delivered, but there is no mass

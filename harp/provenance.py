@@ -169,6 +169,13 @@ def build(lot, batches: list, features: list, details: dict,
     """The record for one lot."""
     details = details or {}
     profile = profile or {}
+    advice = advice or {}
+    # The advice prints the disposition (its order number), bales, units and
+    # air-dry percent as shipped. Without the details sheet they come from it.
+    def shipped(key):
+        value = details.get(key)
+        return value if value is not None else advice.get(key)
+
     countries: dict = {}
     kinds: set = set()
     area = 0.0
@@ -200,7 +207,8 @@ def build(lot, batches: list, features: list, details: dict,
         "lot": {
             "lotId": lot.lot_id,
             "dispositionReference": details.get("loaded_to_dispo")
-                                    or details.get("reserved_for_dispo"),
+                                    or details.get("reserved_for_dispo")
+                                    or advice.get("order_no"),
             "millLotNo": details.get("lot_no"),
             "endUser": lot.customer,
             "specification": lot.spec_name,
@@ -209,10 +217,10 @@ def build(lot, batches: list, features: list, details: dict,
                       "airDryTonnes": round(b.lot.adt, 1)}
                      for b in batches] if len(batches) > 1 else None,
             "reportedWeights": _weights(details),
-            "airDryPercent": details.get("air_dry_pct"),
+            "airDryPercent": shipped("air_dry_pct"),
             "storage": {"warehouse": details.get("warehouse"),
                         "bay": details.get("bay")},
-            "shipment": _shipment(advice or {}),
+            "shipment": _shipment(advice),
         },
         "product": {
             "description": profile.get("product_description"),
@@ -221,8 +229,8 @@ def build(lot, batches: list, features: list, details: dict,
             "grade": details.get("grade") or lot.spec_name,
             "quantity": {"value": round(sum(b.lot.adt for b in batches), 2),
                          "unit": "ADMT", "basis": "air-dry metric tonnes"},
-            "unitCount": {"bales": details.get("bales"),
-                          "units": details.get("units")},
+            "unitCount": {"bales": shipped("bales"),
+                          "units": shipped("units")},
             "countryOfOrigin": (max(countries, key=countries.get)
                                 if countries else None),
         },
@@ -265,10 +273,12 @@ def build(lot, batches: list, features: list, details: dict,
     if not details:
         # Its own line, because the fix is not the profile: the sheet is a
         # file, and it belongs in the month's intake folder.
-        log("  no lot details sheet for {} - the record carries no "
-            "disposition, weights, bales or measured furnish. Put the "
-            "mill's sheet in the month's intake folder to "
-            "include them.".format(lot.lot_id))
+        missing = ("warehouse, bay, mill lot number, reported weights or "
+                   "measured furnish" if advice else
+                   "disposition, weights, bales or measured furnish")
+        log("  no lot details sheet for {} - the record carries no {}. Put "
+            "the mill's sheet in the month's intake folder to "
+            "include them.".format(lot.lot_id, missing))
     from_profile = [name for name, present in (
         ("the producer and operator", bool(record.get("parties"))),
         ("the statement and disclaimer",

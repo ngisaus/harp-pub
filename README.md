@@ -2,7 +2,7 @@
 
 # HARP — Harvest Area Resolution Pipeline
 
-**Version 0.54.0** · 28 September 2026 · see `VERSION.md` for what changed
+**Version 0.58.0** · 15 October 2026 · see `VERSION.md` for what changed
 
 HARP aggregates likely harvest areas associated with timber log and wood chip purchases by Harmac Pacific.
 
@@ -110,6 +110,88 @@ These include:
 - Washington Forest Practices queries: `fpars_*.py`, `fpa_probe.py`
 - private timber mark investigation: `ptm_*.py`
 - direct detection API testing: `dist_api_test.py`
+- qualifying a monthly drop before it is run: `drop_check.py`
+- writing the TraceMark tables from promoted months: `tracemark_export.py`
+
+`drop_check.py` answers whether a client's drop is complete, a category at a
+time, before anything is run against it:
+
+    python tools/drop_check.py data/intake/monthly/2026-09
+    python tools/drop_check.py --root data/intake/monthly --year
+    python tools/drop_check.py data/intake/monthly/2026-09 --json sept.json
+
+Green is present and recognised, amber is present but short, red is absent
+and needed, grey is absent with nothing to chase. Every verdict comes from
+`harp.package`, so a file is judged by the columns it carries rather than its
+name. `--json` writes the whole result in the shape an upload screen can
+draw, `--files` lists what each file in the drop was taken to be, and
+`--year` lays category against month for a whole year at once.
+
+### Writing the TraceMark tables
+
+`tracemark_export.py` turns promoted library months into the table shapes
+TraceMark reads. It is the last step of the pipeline and the only one whose
+output leaves for another system.
+
+    python tools/tracemark_export.py 2026-08
+    python tools/tracemark_export.py 2026-01..2026-09 --advices data/advices
+    python tools/tracemark_export.py 2026-07 2026-08 --out data/outbox/tm
+
+**Give it a range, not a month, whenever you can.** The 200% cut reaches back
+two months beyond each lot for log-arrival and producer-declared plots, and a
+reach-back month has to be inside the export or its entities have no row in
+`sce_base`. A single-month export reaches back only as far as itself and says
+so in its log.
+
+`--advices` points at the shipment advices, which Harmac keep as one folder
+per customer rather than per month; each is grouped by the month it shipped
+in. Without it the advices are looked for inside each drop, which is where
+they are not.
+
+What comes out:
+
+    <out>/
+        sce_base.csv                   every entity, every month
+        sce_custom_supply_source.csv   static - one row per supplier
+        sce_custom_chip_pile.csv       static - the mill's own plant
+        sce_custom_storage.csv         static - the digesters
+        sce_custom_baled_storage.csv   static
+        sce_custom_port_discharge.csv  static - one row per consignee
+        YYYY-MM/
+            sce_custom_harvest_area.csv
+            sce_linkages.csv           the entity graph, and the 200% cut
+            transaction_deliveries.csv load grain - Delivery, Shipment
+            transaction_batches.csv    lot grain - Production, with recipe
+
+Harvest areas keep their month, because a harvest area is ground declared in
+a particular drop. Everything else is keyed without one.
+
+**A production batch carries its recipe.** Line 01 of a Production
+transaction is the product, from the lot record. The following lines are the
+recipe: one per pulp group per production run, chip mass at 100%, with the
+run's end in `event_time`.
+
+**The tables reproduce the walk.** Order deliveries by `event_time` then
+`load_id`, newest first; for each recipe line take deliveries with the same
+`item_code` and an `event_time` no later than the line's, until twice the
+line's `item_weight` is covered. The suppliers reached - the inbound batch,
+in `production_batch_keys_batch_id` - are HARP's, on every lot. The result is
+also delivered precomputed, as `batch_id` on `sce_linkages`.
+
+`sce_linkages` carries two columns beyond the Drax schema. **`batch_id`** is
+the lot: an edge carrying one exists where that lot's walkback reached that
+ground, and an empty one is the month-wide entity graph.
+**`batch_supplier_bdt`** is the tonnage the lot drew from that plot's
+*supplier*, repeated on every plot that supplier reached - **it cannot be
+summed across plots.**
+
+The run ends with two checks rather than leaving them to whoever loads the
+tables: that every endpoint a transaction or linkage names has a row in
+`sce_base`, and that every transaction carries a `shipment_date`, which the
+schema marks NOT NULL.
+
+The table shapes, the field mappings and the worked walkback for one lot are
+in `HPA1_TraceMark_Ingestion_Schema_v0_5.md`.
 
 ---
 
@@ -316,6 +398,20 @@ the geometry; traceability describes the route taken to it. A harvest block
 retrieved from a public forest register carries a P1a geometry, but where it
 was reached through a tenure holder rather than through an identifier on the
 delivery, its traceability is recorded as indirect.
+
+---
+
+## Scanned documents
+
+Scanned shipment advices are read by OCR. That needs two programs outside
+Python, on the PATH:
+
+- **Tesseract** - on Windows, the UB Mannheim installer
+  (`winget install UB-Mannheim.TesseractOCR`)
+- **Poppler** - on Windows, `conda install -c conda-forge poppler`
+
+Without them a scan's customer mark and address are taken as the scanner
+read them, which is often wrong; HARP says so in the log.
 
 ---
 
@@ -545,11 +641,11 @@ its state so that a file moved out of context still explains itself.
 
 ## Documentation
 
-`docs/HARP_Design_v1_2_0.md`
+`docs/HARP_Design_v1_4_0.md`
 
 Detailed description of the pipeline, resolution methods, precision tiers, and processing workflow.
 
-`docs/HPA1_Decisions_Log_v1_7.md`
+`docs/HPA1_Decisions_Log_v1_10.md`
 
 Record of significant design decisions, including the date, rationale, and any later reversals.
 

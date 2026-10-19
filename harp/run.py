@@ -122,6 +122,11 @@ SCHEMA = [
     # that does not, after the harp_ fields are stripped.
     "harp_estimated",
     "harp_production_from", "harp_production_to", "harp_production_months",
+    # The month the producer handed us the declaration, which is the month it
+    # is declared in. Beside the production months, never instead of them: on
+    # wood that sat in a yard the two differ by a year, and an auditor asking
+    # why a 2025 cut sits in a 2026 month needs both to answer it.
+    "harp_declared_in",
     "harp_volume_m3", "harp_species", "harp_boom", "harp_source_file",
     "harp_data_note",
 ]
@@ -1156,6 +1161,7 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
     # A service that stopped answering is the one failure that produces a
     # month which looks healthy and is not. Every rung already records its own
     # service errors; nothing was counting them.
+    service_failures = 0
     svc = [r for r in results
            if "unreachable" in (r.unresolved_reason or "").lower()
            or "service error" in (r.unresolved_reason or "").lower()]
@@ -1177,7 +1183,14 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
                 "the hour, and the prefetch means a re-run costs a handful "
                 "of requests rather than hundreds.")
             say("!" * 66)
-            outcome["service_failures"] = len(svc)
+            # Counted here, folded into the outcome where that is built - 340
+            # lines further down. Writing to `outcome` at this point raised
+            # NameError, which killed the run immediately after printing the
+            # warning: the one code path whose whole job is to tell somebody a
+            # register outage had ruined the month crashed instead of saying
+            # so. It only ever fires during an outage, which is why it sat
+            # here unnoticed until the register went down mid-run.
+            service_failures = len(svc)
         else:
             say("  {} source(s) failed on a service call rather than on "
                 "their data - worth a re-run".format(len(svc)))
@@ -1516,6 +1529,8 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
     # stdout, so a run that stopped at detection looked identical on disk to
     # one that never tried.
     outcome = {"stopped_at": "split", "why": ""}
+    if service_failures:
+        outcome["service_failures"] = service_failures
     if supply_report:
         outcome["supply"] = supply_report
     merged = []

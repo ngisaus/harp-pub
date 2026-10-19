@@ -45,16 +45,39 @@ feature quietly discarded is one nobody can ask about later.
 
 THE MONTH A FEATURE BELONGS TO
 ------------------------------
-Its production dates, not its harvest dates.
+The month the file arrived in. Not its production dates, and not its harvest
+dates.
 
-Harvest dates are 65% populated and one reads 2001-12-31. Production dates are
-100% populated across every line item. They record when the wood ran at the
-mill rather than when it was cut, which is a different thing - but it is the
-right thing for assembling a month, because a month of harvest areas is a month
-of what was used.
+This used to key off production dates, and it discarded anything whose
+production fell outside the month being run. It was wrong for the one case
+that matters most: a boom cut in July 2025, produced in December 2025 and
+handed to us in the September 2026 drop was dropped by a September run and
+appeared nowhere. Logs went out, nothing failed, and the strongest evidence in
+the drop was silently absent. A log sitting in a yard for a year is ordinary,
+and the lookback is two months, so nothing downstream recovers it.
 
-A block consumed over three months belongs to all three. That is not
-duplication; it is the same ground feeding three months of production.
+The producer handing us a file is the statement we have. Mosaic sending a boom
+with the September drop says this reached the mill in September, and that is
+better evidence of what a month consumed than any date we could infer from the
+file. So the drop decides, and the dates inside stay on the feature as
+`harp_production_months` for anyone who wants them.
+
+The dates were never trustworthy for this anyway: harvest dates are 65%
+populated and one reads 2001-12-31.
+
+The one thing the old filter was right about is kept. A feature whose
+production is entirely LATER than the month is skipped: Mosaic sends booms in
+advance, and a boom handed over in January whose chips were not produced until
+April cannot have fed a January lot. Production in the past, or spanning the
+month, is kept - that is wood that sat. Nothing is lost by skipping ahead of
+itself, because the producer sends the same boom again with the drop for the
+month it was produced in.
+
+A block the producer sends in three drops belongs to all three. That is not
+duplication; it is the same ground feeding three months of production, said by
+the producer rather than worked out by us. It also means a boom is filed once,
+in the drop it came with - copying one file into every month its production
+dates touched was a workaround for the filter this replaces.
 """
 
 from __future__ import annotations
@@ -310,9 +333,10 @@ def _jurisdiction(geom) -> str:
 def read(paths, month: str = "", mark_lookup=None, log=print) -> tuple:
     """Every distinct harvest area across these files.
 
-    `month` as YYYY-MM keeps only features with production in it. `mark_lookup`
-    is an optional callable taking a timber mark and returning a holder name,
-    used only to replace a placeholder producer.
+    `month` as YYYY-MM is the month these files ARRIVED in. It is recorded on
+    every feature and it does not filter: see THE MONTH A FEATURE BELONGS TO.
+    `mark_lookup` is an optional callable taking a timber mark and returning a
+    holder name, used only to replace a placeholder producer.
     """
     if isinstance(paths, str):
         paths = [paths]
@@ -366,7 +390,7 @@ def read(paths, month: str = "", mark_lookup=None, log=print) -> tuple:
         log("  {:,} had longitude in 0-360 and were normalised".format(
             counts["longitude normalised"]))
 
-    kept, skipped_month = [], 0
+    kept, older, ahead = [], 0, 0
     for rec in seen.values():
         props = rec["_props"][0]
         # Products and dates pool across every occurrence of this block.
@@ -381,9 +405,25 @@ def read(paths, month: str = "", mark_lookup=None, log=print) -> tuple:
             if b and (not last or b > last):
                 last = b
 
-        if month and month not in months:
-            skipped_month += 1
-            continue
+        # Production before the month, or spanning it, is kept: that is wood
+        # that sat in a yard, which is the case this reader exists to handle.
+        # It is counted so a month's log says how much of what arrived was cut
+        # earlier.
+        #
+        # Production entirely AFTER the month is a different thing and is
+        # skipped. A boom Mosaic sent in January whose chips were not produced
+        # until April cannot have fed a January lot, and declaring it in
+        # January puts ground in a month that could not have consumed it. The
+        # producer sends the same boom again with the April drop - 15 of
+        # January's 40 recovered features were in this position and every one
+        # of them is also filed under the month it was produced in - so
+        # skipping here loses nothing and claims nothing early.
+        if month and months:
+            if all(m > month for m in months):
+                ahead += 1
+                continue
+            if month not in months:
+                older += 1
 
         geom, repaired = _repair(rec["geom"])
         if repaired:
@@ -478,6 +518,11 @@ def read(paths, month: str = "", mark_lookup=None, log=print) -> tuple:
             "harp_production_from": first,
             "harp_production_to": last,
             "harp_production_months": " ".join(sorted(months)),
+            # The month the producer handed this to us, which is the month it
+            # is declared in. Kept beside the production months rather than
+            # instead of them, so a reader can see both the arrival and the
+            # cut - and so an audit can tell the two apart.
+            "harp_declared_in": month,
             "harp_volume_m3": round(volume, 3),
             "harp_species": "; ".join(species),
             "harp_species_dominant": species[0] if species else "",
@@ -495,8 +540,15 @@ def read(paths, month: str = "", mark_lookup=None, log=print) -> tuple:
         }})
 
     if month:
-        log("  {:,} kept for {}, {:,} outside it".format(
-            len(kept), month, skipped_month))
+        log("  {:,} declared in {}".format(len(kept), month))
+        if older:
+            log("    {:,} of them were produced before {} - wood that sat "
+                "before it was chipped. Declared here because this is the "
+                "month it arrived in.".format(older, month))
+        if ahead:
+            log("    {:,} skipped - produced after {}, so no lot in this "
+                "month can hold them. They declare in the month they were "
+                "produced in.".format(ahead, month))
 
     shippable = [f for f in kept
                  if f["properties"]["harp_area_ha"] >= MIN_AREA_HA]

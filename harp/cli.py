@@ -20,7 +20,7 @@ import glob
 import sys
 import json
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 from . import (adapters, assemble, cache, config, detect, detection_api,
                areas as areas_stage,
@@ -687,6 +687,11 @@ def cmd_areas(cfg, args) -> int:
         if not reg:
             _log("--missing wants --register, to know who the suppliers are")
             return 1
+        # Imported here as cmd_mills does. It was used without being
+        # imported in this function at all, so `harp areas --missing
+        # --register ...` raised NameError on the line that was meant to
+        # build the worksheet.
+        from . import mills
         try:
             pairs = mills.suppliers_with_jurisdiction(reg, None)
         except RuntimeError as exc:
@@ -943,7 +948,12 @@ def cmd_lot(cfg, args) -> int:
     # ---- geometry ----------------------------------------------------
     # Shared with the desktop window, so the two cannot drift apart again.
     opts = library_stage.settings(cfg)
-    profile, sheets = {}, {}
+    # All three are passed to pull_geometry below whether or not provenance
+    # was asked for, so all three are defined here. Only two were, and
+    # `harp lot` without --provenance died on UnboundLocalError after
+    # writing the walkback CSV - the walk looked like it had worked and no
+    # geometry came out.
+    profile, sheets, advices = {}, {}, {}
     if getattr(args, "provenance", False):
         from harp import provenance
         profile = provenance.load_profile(

@@ -88,8 +88,22 @@ sources:
       #
       # The client returned lot packages over holes in the geometry. Needs
       # eudr_clean 0.5.8 or later.
+      #
+      # Below the threshold the hole is filled. At or above it the block is
+      # cut open with the corridor.
+      #
+      # One hectare, chosen as a round number that holds up when somebody
+      # asks why. A hole worth excluding from a declaration is a reserve a
+      # person walked around, and in this supply base those are hectares
+      # rather than fractions of one; below that figure a hole is detail in
+      # a boundary rather than ground anybody set aside.
+      #
+      # January measured: 246 holes, the largest 3.77 ha inside a 19.2 ha
+      # block. At 1.0 that fills 235 and cuts open the 11 that are real
+      # reserves, and what the month over-declares is 42.0 ha of 8,127 -
+      # half a percent.
       hole_mode: fill_or_split
-      hole_threshold: 99999.0
+      hole_threshold: 1.0
       fix_overlaps: true
       convert_degenerate_to_points: false
       convert_small_polygons: true

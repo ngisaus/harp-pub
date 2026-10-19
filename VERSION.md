@@ -4,9 +4,223 @@ The version lives in `pyproject.toml` and `harp/__init__.py`. This file records
 what changed and why; it does not assert a version of its own, because a third
 place to update is a third place to forget.
 
-Documents version separately. `docs/HARP_Design_v1_2_0.md` and
-`docs/HPA1_Decisions_Log_v1_7.md` carry their own numbers and are not expected
+Documents version separately. `docs/HARP_Design_v1_4_0.md` and
+`docs/HPA1_Decisions_Log_v1_10.md` carry their own numbers and are not expected
 to match the package.
+
+---
+
+## 0.58.0 — scanned shipment advices read column by column
+
+**Scanned advices put junk in the record.** A scan's two-column header was
+read as one page, so the Ship To block ran into the customer mark. September
+2026's three advices also carry the scanner's own text layer (GlyphLessFont),
+which HARP took as an export: HAN-267's mark came through as `Noe    anal` and
+its destination ended `Noe woo`. Every scan - no text layer, or a scanner's -
+now has its customer mark and Ship To read again by OCR one column at a time,
+the page cut at the `Ship To` label and the voyage line, at 400 dpi. The rest
+of the sheet still comes from the full page. The read is cached beside the
+PDF as `<name>.columns.json`. Exported advices are read as before.
+
+**A mark that does not name its lot is dropped.** It is logged and kept as
+`customer_mark_unread`, not written to the record.
+
+**No doubled commas in addresses.** Lines ending in a comma are joined
+without a second one; on a scan `,,` is read as `.,` (`CO., LTD.`).
+
+**The record takes bales, units, air-dry percent and disposition from the
+advice** where there is no lot details sheet. The sheet still wins where both
+say. The missing-sheet warning now names only what is still missing.
+
+**Effect on the TraceMark export.** Destination names come from `ship_to`,
+so scanned consignees now carry their real address.
+
+---
+
+## 0.57.0 — the walk has a total order, and the tables carry it
+
+**The walkback's result depended on the order of the delivery file.** Loads
+sharing a timestamp were taken in whatever order the file listed them, and a
+third of the client's loads carry a date with no time of day. Shuffling the
+file changed the declared supplier set for about a quarter of all lots. The
+walk now orders by arrival time and then by `LOADID`, a unique number on
+every load: 714 of 714 lots identical under shuffling. This changes which of
+two equally-timed loads is taken, so declarations move at the margin; it is a
+determinism fix, not a change of method.
+
+**The TraceMark tables now reproduce the walk.** TraceMark will apply the
+200% walkback itself, from the deliveries and each lot's recipe. Run from the
+exported tables it agreed with HARP on 8% of lots, because `shipment_date` is
+a DATE and small lots are satisfied inside a day. Transactions now carry
+`event_time`, the full timestamp, taken from the walkback's own reader. A
+walk ordered by `event_time` then `load_id`, descending, matching deliveries
+to recipe lines on `item_code`, reproduces HARP on 689 of 689 lots.
+
+**One production batch per lot, carrying its recipe.** The separate Reclaim
+transaction is gone. Line 01 of a Production transaction is the product; the
+following lines are the recipe, one per pulp group per production run, chip
+mass at 100% from `chips_required`, with the run's end in `event_time`.
+
+**Inbound batch is the supplier ID**, carried in
+`production_batch_keys_batch_id` on every delivery. Supply sources are static
+entities keyed by supplier ID: 756 monthly rows became 87.
+
+**Deliveries carry the pulp group in `item_code`**, which is how a recipe
+line is matched to the deliveries that can satisfy it. `PRODUCTID` was there
+and is `CHIP` on every load. The group comes from `harp.pulp_groups`, the
+table the walkback reads, so SPF is fir per the 21 September ruling although
+it has its own pile, and January's 17 `MIXED CE` loads are cedar - the
+export had written them with no pile.
+
+**252 barge loads had no weight.** Recorded in VU with BDT blank; the
+walkback converts them and the export did not. Converted through
+`bdt_per_vu` now and marked `derived-from-vu`.
+
+**Shipments**: the transaction header is the order number; `purchase_order_id`
+is the mill order, matching the Production row, where it had been the
+customer's PO and joined to nothing; the ship date is taken before the order
+date, which had HAN-267 shipping a week before its production ended.
+
+**Smaller**: supply-source geometry is null where the register has no
+coordinate, rather than `[NaN, NaN]`, which is not valid JSON; country is
+derived from the register's state rather than truncated from it, which had
+made California "CA"; destinations are keyed by consignee code; a catch-all
+baled storage entity gives every Production and Shipment an endpoint;
+`sce_source` is populated on every entity.
+
+---
+
+## 0.56.0 — the walkback reaches the tables, and two names used before they existed
+
+**The 200% cut was not in the TraceMark tables at all.** `sce_linkages` said
+which harvest areas sat behind a month's deliveries, which for one lot is the
+whole month's intake of its species: for NAK-3, a 27 tonne lot, 2,340 harvest
+areas. True, and useless as a declaration. The cut that makes it a
+declaration lived only in the lot packages.
+
+`sce_linkages` now carries `batch_id` and `batch_supplier_bdt`. An edge with
+a batch exists where that lot's walkback reached that ground; an empty batch
+is the month-wide entity graph, so what was built against the old shape still
+works. Two added attributes rather than a new table, which is the latitude the
+Drax model already takes with `supply_chain_depth` and `precision_tier`.
+
+The selection runs HARP's own `walk` and `lot_reaches`, groups runs per lot
+id as `_by_lot` does, reaches back two months for log-arrival and declared
+plots, and applies the same two reductions a lot package applies. Getting
+there found three faults in the first cut, each of which looked like a
+methodology difference:
+
+- Keys rebuilt from the walk rather than copied from the graph edge. The
+  walkback knows supplier codes the register does not list, so this invented
+  entities: 17,283 endpoints naming a row that was not in `sce_base`.
+- No reductions at all, so GLAT-156 came out at 4,078 plots against its
+  package's 1,104.
+- Each run of a multi-run lot emitted its own edges. GLAT-156 is made in two
+  runs, so every plot was written twice - exactly 2x, which reads as a
+  methodology difference and is a missing group-by.
+
+Verified against lot packages built from the same library, on total declared
+area: K-317 +1.02%, GLAT-156 +0.99%, HAN-265 +0.93%. Just under 1% over on
+each, on the conservative side. The residual is `_one_block_once` keeping a
+different representative where two months cleaned a block differently.
+
+**`harp lot` crashed without `--provenance`.** `advices` was assigned only
+inside the provenance branch and passed to `pull_geometry` unconditionally, so
+the command wrote its walkback CSV, raised `UnboundLocalError`, and produced
+no geometry - the walk looked like it had worked. Found by running the command
+plainly while checking something else.
+
+**`harp areas --missing --register` raised `NameError`.** `mills` is imported
+in `cmd_mills` and was used in `cmd_areas`, on the line meant to build the
+worksheet.
+
+Both are one-liners. `tests/test_cli_unbound.py` now walks every `cmd_`
+function's AST and asserts each name it reads is bound, so the next one is
+caught by a test rather than by somebody running the command.
+
+**Chip masses in the exporter were understated by about 40%.** The Reclaim and
+Charge rows carried the lot's pulp invoice weight apportioned by the lab
+furnish - 26.9 tonnes of pulp from 26.9 tonnes of chips. A kraft mill runs
+nearer two to one and the ratio differs by species, cedar taking over half
+again as much volume as fir for the same tonne of pulp. The exporter now
+imports `chips_required` rather than restating the arithmetic, so the two
+cannot drift apart; `tests/test_tracemark_export.py` asserts they agree.
+
+**Dates were sliced, not parsed, and the slice was right two months in
+three.** `shipment_date` is NOT NULL. Harmac send the delivery record as
+`.xlsx` some months and `.csv` others: an xlsx column arrives as a pandas
+Timestamp whose `str()` is `2026-08-02 00:00:00` and ten characters of that is
+correct, while the same column in a CSV arrives as `7/4/2026 14:32` and ten
+characters is `7/4/2026 1`. All 3,047 of July's delivery rows carried a
+malformed value. The shipment advices gave `17-Jul-2026`, sliced to
+`17-Jul-202`, losing the year. An unrecognised value now returns empty rather
+than a guess: a missing date is rejected at ingestion, a wrong one gets
+published.
+
+**The chip silo level is removed.** The silos are species-segregated hoppers
+that feed the digesters and are kept perpetually topped up - Harmac never let
+one fall below about half - so movement into a silo is continuous,
+undocumented, and carries no information a declaration could rest on.
+Modelling it meant deriving a Charge transaction from a Reclaim that was
+itself derived: a second invented hop between two invented endpoints. Reclaim
+now runs chip pile to digester directly. Four transaction types instead of
+five. Appendix A's silo capacities go unused; if Harmac ever meter the draw,
+the hop comes back.
+
+**One digester carries the transactions.** Harmac record which lot was made
+but not which of the three vessels made it, so attributing a lot would be a
+guess written into a traceability record. A catch-all entity carries every
+Reclaim and Production row and the three real vessels are written with nothing
+pointing at them, so the plant is described honestly and the attribution can
+arrive without the entity list changing.
+
+**The mill's own plant is static, and keyed without a month.** Piles,
+digesters, baled storage and discharge destinations each get one row for the
+whole export instead of a copy per month, so the master list is the entity
+list. Harvest areas and supply sources keep their month, because what they are
+is month-specific.
+
+**`LOADID` and `SOURCEID` have columns.** They were in the data and could not
+be found, which is worse than absent: the truck's `LOADID` was written to
+`production_batch_keys_batch_id`, a field meaning production batch, and the
+delivery's `SOURCEID` sat inside the free text of `from_description` as
+`Alta Forest Products (ALTA-TACOMA-RL)`. `production_batch_keys_batch_id` is
+now empty on a delivery row - a delivery belongs to no production batch, which
+is the premise of the walkback.
+
+**Transactions are written in two files, by grain**: deliveries and shipments
+at load grain, Reclaim and Production at lot grain.
+
+**Shipment advices are a corpus, not part of a drop.** Reading them out of
+each month's folder found one document in August and none in September, which
+looked like a parsing failure and was not: the drops do not contain them. The
+exporter takes `--advices` and groups each advice by the month it shipped in,
+which took the shipment count for January to September from 1 to 12.
+
+**Discharge destinations are resolved per consignee, once for the whole
+export.** Six of the eleven readable advices are scans; OCR reads most of each
+correctly but the Ship To block sits beside three other columns and comes out
+interleaved, so K-317 gives `7, 2026 onan STATES, ved, THILMANY` where its
+digital sibling K-319 gives `MARINETTE, WI, UNITED STATES`. No
+punctuation-collapsing merges those, because one is not a place name. The pick
+prefers a digital advice, the grouping is Harmac's own lot numbering, every
+raw string is kept in `spellings_seen`, and `from_scan` marks the consignees
+that could only be read from a photograph. Resolving per month instead put one
+consignee in the master list twice.
+
+**The exporter takes a range**, `2026-01..2026-09`, because the cut reaches
+back beyond each lot and a reach-back month must be in the export or its
+entities have no row in `sce_base`. A narrow export says in its log which
+months it could not reach.
+
+**Internal documentation brought up to date.** `HARP_Design_v1_3_0.md` gains
+§14 on the export and rewrites appendix B, which had recorded a seven-field
+`sce_base` guessed from the Domtar deployment and the words "not built".
+`HPA1_Decisions_Log_v1_8.md` adds 8 and 9 October — it had stopped at 21
+September — and settles the 19 August entry that still read "This needs a
+joint decision and has not yet been put to Nathan" about the FIFO/LIFO
+conflict, which the lot-mass anchor resolved. The README documents
+`tracemark_export.py`, which it had never mentioned.
 
 ---
 
@@ -46,6 +260,117 @@ be hoped about.
 parts, so nothing about what is searched changes; each batch is a job of its
 own and their detections are read together. A month that fits is sent as it
 is, in one piece, as before.
+
+## 0.55.3 — the register outage warning crashed instead of warning
+
+`run.py` set `outcome["service_failures"]` three hundred and forty lines
+before `outcome` existed. The line sits inside the branch that fires when
+more than a tenth of a month failed on a service call rather than on its
+data - so the one code path whose whole job is to tell somebody a register
+outage had ruined their month raised NameError and killed the run instead of
+saying so.
+
+It could only ever fire during an outage, which is why it sat there
+unnoticed. The BC tenure register stopped answering mid-run on 8 October and
+that is how it was found.
+
+The count is now taken where it is measured and folded into the outcome where
+that is built. A test reads the source and asserts the ordering, because
+reproducing the fault needs a live outage.
+
+## 0.55.2 — the hole threshold meant nothing, and the cleaner leaves two things behind
+
+**`hole_threshold` was 99999 ha**, which is every hole this data will ever
+hold, so `fill_or_split` could never reach its split branch. Every hole was
+filled - 246 of them in January, 63.7 ha of ground the producer says was not
+cut, declared as harvested. The setting had a documented rationale it did not
+follow: a reserve of a few hundred square metres is rounding, and 99999
+hectares is not a few hundred square metres.
+
+Now 1.0 ha: below it a hole is filled, at or above it the block is cut open.
+A round number, and one that holds up when somebody asks why. A hole worth
+excluding from a declaration is a reserve a person walked around, and in this
+supply base those are hectares rather than fractions of one. On January: 235
+holes filled, the 11 real reserves cut open, and what the month over-declares
+falls from 63.7 ha to 42.0 ha of 8,127 - half a percent.
+
+**`harp_area_ha` went stale the moment the cleaner split a feature.** Every
+part of an exploded multipolygon kept the parent's total while `Area` held the
+part's own: 673 of January's 872 features disagreed, one of them reading
+27.8 ha against an `Area` of 0.018 ha. `Area` is the field EUDR reads and the
+only one that has to be right, so it is now the one the other follows. Five
+modules read `harp_area_ha`, and anything computed from it after cleaning was
+wrong.
+
+**`ProductionPlace` stopped being unique.** January staged
+'AA545; F-0001_001' on both a polygon and a point. The cleaner's
+`inherit_properties` strips an existing `_NNN` and renumbers from `_001`
+within whatever operation is running, so a second round of suffixing collides
+with the first. That belongs to eudr_clean and wants fixing there, but
+uniqueness is HARP's claim to make, so HARP now guarantees it: a duplicate
+takes the next free number, found rather than assumed.
+
+Neither of the last two was caught by validation. A stale area field is not a
+finding at all, and the duplicate name was only Recommended - which is why
+both reached a staged month.
+
+## 0.55.1 — a declaration cannot belong to a month that had not produced it yet
+
+0.55.0 let the arriving drop decide the month, and went one step too far. Of
+the 40 declarations it recovered in January, 25 were wood that sat - the case
+it was written for - and 15 had production dates in February, March, April and
+May. A boom Mosaic handed over in January whose chips were not produced until
+April cannot have fed a January lot, and declaring it there puts ground in a
+month that could not have consumed it.
+
+Production entirely after the month is now skipped and counted. Production
+before the month, or spanning it, is kept as 0.55.0 intended. Nothing is lost
+by skipping: the producer sends the same boom again with the drop for the month
+it was produced in, and all 15 of January's were already filed under theirs.
+
+January: 104 distinct declarations in the drop, 89 declared - 64 produced in
+the month, 25 that sat, 15 skipped. Across the whole intake the recovery is
+319 occurrences rather than 0.55.0's 574; the 255 difference is the forward
+production that each belongs to a later month.
+
+The old filter was wrong about wood that sat and right about wood not yet
+produced. Both halves now hold.
+
+## 0.55.0 — a declaration belongs to the month it arrived in
+
+A producer's declaration was filed by its production dates, and anything
+whose production fell outside the month being run was discarded. The log said
+"outside it" and the run carried on.
+
+That is wrong for wood that sat. Mosaic handed us a boom with the September
+2026 drop: cut July to December 2025, produced 19 December 2025. A September
+run dropped it. Nothing downstream recovers that - the lot walkback reaches
+two months, so a feature filed under a production month nine months earlier
+is beyond reach, and widening the window to find it would be absurd.
+
+The month a declaration belongs to is now the month it arrived in. The
+producer handing us a file is the statement we have: Mosaic sending a boom
+with the September drop says this reached the mill in September, which is
+better evidence of what a month consumed than any date inferred from the
+file. `month` is recorded on every feature as `harp_declared_in` and no
+longer selects; the production dates stay as `harp_production_months`, so an
+auditor asking why a 2025 cut sits in a 2026 month has both halves.
+
+**574 declared features across the intake were being thrown away** - a third
+more declared ground, all of it P1d, the highest tier there is. Per month:
++57 in August against 64 kept, +95 in May, +82 in March, +61 in January.
+Files the client had already sent, already carrying geometry.
+
+A month's log now says how many of its declarations were produced before it,
+because that is a real thing about the supply and somebody will ask.
+
+This also ends the copying of a boom into every month its production dates
+touched - a workaround for the filter it replaces. One copy, in the drop it
+came with. Existing duplicates are redundant rather than wrong: a boom in
+three folders declares in those three months either way.
+
+Every library month wants rebuilding, and a lot package already delivered
+will come out with more ground than the copy the client holds.
 
 ## 0.54.0 — the record says where the lot went
 
