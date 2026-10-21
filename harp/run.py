@@ -1446,7 +1446,9 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
         say("=" * 66)
         try:
             declared, dec_report = declarations.read(
-                declared_files, month=month, log=say)
+                declared_files, month=month, log=say,
+                suppliers=sorted({str(e["supplier"]).strip().upper()
+                                  for e in plan if e.get("supplier")}))
         except Exception as exc:
             stage_cb("declared", "failed", str(exc)[:22])
             say("could not read them: {}".format(exc))
@@ -1458,9 +1460,16 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
                 {"month": month, "files": dec_report.get("files", 0),
                  "note": ("harvest areas the producer declared. Taken at "
                           "their word; nothing checked against a register.")}))
-            stage_cb("declared", "done", "{:,} at P1d".format(len(declared)))
+            tiers = Counter(f["properties"].get("harp_tier") or "?"
+                            for f in declared)
+            said = ", ".join("{:,} at {}".format(n, t)
+                             for t, n in sorted(tiers.items()))
+            stage_cb("declared", "done", said)
             say("")
-            say("{:,} will join the harvest areas at P1d".format(len(declared)))
+            # Counted by tier. It said every declared area was P1d, which was
+            # wrong as soon as permit declarations resolved to register
+            # units: 35 "at P1d" was one producer area and 34 permit units.
+            say("{} will join the harvest areas".format(said))
             if not month:
                 say("No month given, so every declared area was kept. Give a "
                     "month to keep only those with production in it.")

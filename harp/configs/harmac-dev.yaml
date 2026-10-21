@@ -27,6 +27,13 @@ paths:
 bigquery:
   enabled: false
 
+# Where tools/tracemark_load.py writes the three integration tables. Only a
+# config with this section can be written from - harmac-prd has none until the
+# DEV load has been accepted.
+tracemark:
+  project: ngis-harmac-tms-dev-uswe1
+  dataset: tracemark_integration
+
 sources:
   library:
     # Beside the repo folders rather than outside them: the shelf and the

@@ -2,7 +2,7 @@
 
 # HARP — Harvest Area Resolution Pipeline
 
-**Version 0.58.0** · 15 October 2026 · see `VERSION.md` for what changed
+**Version 0.62.0** · 21 October 2026 · see `VERSION.md` for what changed
 
 HARP aggregates likely harvest areas associated with timber log and wood chip purchases by Harmac Pacific.
 
@@ -112,6 +112,7 @@ These include:
 - direct detection API testing: `dist_api_test.py`
 - qualifying a monthly drop before it is run: `drop_check.py`
 - writing the TraceMark tables from promoted months: `tracemark_export.py`
+- sending them to BigQuery, and reading TraceMark's replies: `tracemark_load.py`
 
 `drop_check.py` answers whether a client's drop is complete, a category at a
 time, before anything is run against it:
@@ -129,69 +130,74 @@ draw, `--files` lists what each file in the drop was taken to be, and
 
 ### Writing the TraceMark tables
 
-`tracemark_export.py` turns promoted library months into the table shapes
-TraceMark reads. It is the last step of the pipeline and the only one whose
-output leaves for another system.
+`tracemark_export.py` writes promoted library months as TraceMark's three
+integration tables. It is the last step of the pipeline and the only one
+whose output leaves for another system. It writes files; it sends nothing.
 
-    python tools/tracemark_export.py 2026-08
     python tools/tracemark_export.py 2026-01..2026-09 --advices data/advices
-    python tools/tracemark_export.py 2026-07 2026-08 --out data/outbox/tm
 
-**Give it a range, not a month, whenever you can.** The 200% cut reaches back
-two months beyond each lot for log-arrival and producer-declared plots, and a
-reach-back month has to be inside the export or its entities have no row in
-`sce_base`. A single-month export reaches back only as far as itself and says
-so in its log.
+Give it a range: a lot reaches back two months for log-arrival and declared
+plots, and only months inside the export can be reached.
 
-`--advices` points at the shipment advices, which Harmac keep as one folder
-per customer rather than per month; each is grouped by the month it shipped
-in. Without it the advices are looked for inside each drop, which is where
-they are not.
-
-What comes out:
+What comes out, newline-delimited JSON shaped exactly as the
+`tracemark_integration` tables in BigQuery (`harp/reference/tracemark/`):
 
     <out>/
-        sce_base.csv                   every entity, every month
-        sce_custom_supply_source.csv   static - one row per supplier
-        sce_custom_chip_pile.csv       static - the mill's own plant
-        sce_custom_storage.csv         static - the digesters
-        sce_custom_baled_storage.csv   static
-        sce_custom_port_discharge.csv  static - one row per consignee
-        YYYY-MM/
-            sce_custom_harvest_area.csv
-            sce_linkages.csv           the entity graph, and the 200% cut
-            transaction_deliveries.csv load grain - Delivery, Shipment
-            transaction_batches.csv    lot grain - Production, with recipe
+        sce_base.jsonl           every entity once - each harvest area once,
+                                 whatever months and suppliers it appears under
+        production_batch.jsonl   inbound batches, one per supplier-month,
+                                 listing harvest areas; outbound batches, one
+                                 per lot, listing the inbound batches its
+                                 walkback reached
+        transaction.jsonl        shipments, one line per advice, naming the lot
+        export_report.json       counts, outline changes, short or unreached
+                                 lots, anything that did not fit
 
-Harvest areas keep their month, because a harvest area is ground declared in
-a particular drop. Everything else is keyed without one.
+TraceMark builds a lot's footprint from its inbound batches. A batch carries
+no quantity: the 200% walk is HARP's, and its result is what is sent.
 
-**A production batch carries its recipe.** Line 01 of a Production
-transaction is the product, from the lot record. The following lines are the
-recipe: one per pulp group per production run, chip mass at 100%, with the
-run's end in `event_time`.
+Before writing, every row is checked against TraceMark's column definitions
+and every key a row names is checked to have a row of its own. A run with a
+problem says so and exits non-zero.
 
-**The tables reproduce the walk.** Order deliveries by `event_time` then
-`load_id`, newest first; for each recipe line take deliveries with the same
-`item_code` and an `event_time` no later than the line's, until twice the
-line's `item_weight` is covered. The suppliers reached - the inbound batch,
-in `production_batch_keys_batch_id` - are HARP's, on every lot. The result is
-also delivered precomputed, as `batch_id` on `sce_linkages`.
+A harvest area stored as a point also carries `display_geom`: a circle of its
+stated area, for TraceMark's maps. It is never the declared geometry.
 
-`sce_linkages` carries two columns beyond the Drax schema. **`batch_id`** is
-the lot: an edge carrying one exists where that lot's walkback reached that
-ground, and an empty one is the month-wide entity graph.
-**`batch_supplier_bdt`** is the tonnage the lot drew from that plot's
-*supplier*, repeated on every plot that supplier reached - **it cannot be
-summed across plots.**
+The specification is `Harmac_Pacific_TraceMark_Ingestion_Schema_v1_0.md`.
 
-The run ends with two checks rather than leaving them to whoever loads the
-tables: that every endpoint a transaction or linkage names has a row in
-`sce_base`, and that every transaction carries a `shipment_date`, which the
-schema marks NOT NULL.
+### Sending them to BigQuery
 
-The table shapes, the field mappings and the worked walkback for one lot are
-in `HPA1_TraceMark_Ingestion_Schema_v0_5.md`.
+`tracemark_load.py` sends the exporter's output to the `tracemark_integration`
+dataset named in the config's `tracemark` section. Only `harmac-dev` has one.
+
+    gcloud auth application-default login          # once, as the .ie account
+    python tools/tracemark_load.py load            # the plan; nothing written
+    python tools/tracemark_load.py load --go       # writes
+    python tools/tracemark_load.py replies         # what TraceMark said
+
+It sends only rows TraceMark has not been given, and remembers what it sent in
+`data/tracemark/ledger-<project>-<dataset>.json`. **Keep that file**: it is the
+only record of what is in the target, and without it a second load stops
+rather than send everything again.
+
+| | |
+|---|---|
+| new row | written |
+| changed entity or batch | written again under the same key - an update |
+| changed shipment | held and listed. A new version restarts its DDS, so it goes only with `--resend-changed-shipments` |
+| row gone from the export | listed, never deleted |
+| unchanged row | not written |
+
+Nothing is written without `--go`; every row is checked against the schema
+and every geometry for validity first; tables go entities, batches, shipments,
+each as one load job applied whole or not at all, and a failure stops the run
+with the ledger reflecting exactly what succeeded. An empty ledger against a
+target that already holds rows is a stop.
+
+`replies` reads `production_batch_reply`, `transaction_reply`,
+`sce_assessment_status` and `data_ingestion_reply` from where it last left
+off, writes each to CSV under `data/tracemark/replies/`, and counts them by
+status. Needs the `gcp` extra (`google-cloud-bigquery`).
 
 ---
 
@@ -258,8 +264,21 @@ the pool.
 
 A supplier telling us where their wood came from, whatever shape it arrives in.
 A producer's own exported harvest areas are taken at their word, with their
-own species and dates. A table of Washington permit numbers - scanned, and read
-by OCR - is resolved in the public register.
+own species and dates. A table of Washington permit numbers - a scan read by
+OCR, a CSV, or a monthly workbook like Manke's with `FP# 2424760, 2424761` in a
+notes cell - is resolved in the public register.
+
+Every unit under a declared permit is a finished harvest area at P1a, the same
+footing as a register block named by a mark on a delivery: the supplier named
+the permit and the state gives the boundary. They are not searched, and a
+detection on the same ground gives way to them.
+
+Each resolved unit is joined to the supplier whose file it is, so it reaches
+that supplier's deliveries. The supplier is read from the file name, matched
+against the codes that delivered in the month: name the file so it contains the
+supplier's code (`September_2026_Report_Manke.xlsx` is `MANKE`'s). Entries with
+volume but no permit number - a third-party owner, a federal sale - are listed
+in the run log with their volume.
 
 ### 7. Link each plot to its chip deliveries
 
@@ -641,11 +660,11 @@ its state so that a file moved out of context still explains itself.
 
 ## Documentation
 
-`docs/HARP_Design_v1_4_0.md`
+`docs/HARP_Design_v1_7_0.md`
 
 Detailed description of the pipeline, resolution methods, precision tiers, and processing workflow.
 
-`docs/HPA1_Decisions_Log_v1_10.md`
+`docs/Harmac_Pacific_Decisions_Log_v1_12.md`
 
 Record of significant design decisions, including the date, rationale, and any later reversals.
 

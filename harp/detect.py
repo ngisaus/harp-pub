@@ -70,6 +70,18 @@ CATCHMENT_KINDS = {"district", "county", "national_forest", "mill_buffer",
 
 # ───────────────────────────── reading ─────────────────────────────────────
 
+
+def is_declared(props: dict) -> bool:
+    """A finished area a supplier stands behind: their own boundary (P1d), or
+    a register unit under a permit they declared (P1a, declared by supplier).
+    A detection mostly inside one is the same harvest found again."""
+    if props.get("harp_geometry_kind") == "producer_declared" \
+            or props.get("harp_tier") == "P1d":
+        return True
+    return (props.get("harp_tier") == "P1a"
+            and props.get("harp_declared_by_supplier") in (True, "True",
+                                                           "true"))
+
 def _load(path: str) -> list[dict]:
     with open(path, encoding="utf-8") as fh:
         gj = json.load(fh)
@@ -574,9 +586,11 @@ def merge(harvest: list[dict], b_prime: list[dict],
     # The same reasoning as the tier rule above: the stronger claim stands and
     # the weaker one adds nothing.
     inside = 0
+    # Declared means the producer's own boundary, or a register unit under a
+    # permit the supplier named - Manke's and Willis's. Both are finished and
+    # in the month, and a detection of the same ground adds nothing.
     declared = [f for f in harvest
-                if (f.get("properties") or {}).get("harp_geometry_kind")
-                == "producer_declared" and f.get("geometry")]
+                if f.get("geometry") and is_declared(f.get("properties") or {})]
     if declared and kept:
         try:
             from shapely.geometry import shape
@@ -618,9 +632,9 @@ def merge(harvest: list[dict], b_prime: list[dict],
             "registered block is already placed more tightly than a district "
             "can place it".format(dropped))
     if inside and log:
-        log("  {:,} detection(s) dropped inside an area the producer "
-            "declared - the same harvest, already in the month at the "
-            "producer's word".format(inside))
+        log("  {:,} detection(s) dropped inside an area the producer or "
+            "supplier declared - the same harvest, already in the month at "
+            "their word".format(inside))
     return out
 
 

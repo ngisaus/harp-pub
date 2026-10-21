@@ -4,9 +4,142 @@ The version lives in `pyproject.toml` and `harp/__init__.py`. This file records
 what changed and why; it does not assert a version of its own, because a third
 place to update is a third place to forget.
 
-Documents version separately. `docs/HARP_Design_v1_4_0.md` and
-`docs/HPA1_Decisions_Log_v1_10.md` carry their own numbers and are not expected
+Documents version separately. `docs/HARP_Design_v1_7_0.md` and
+`docs/Harmac_Pacific_Decisions_Log_v1_12.md` carry their own numbers and are not expected
 to match the package.
+
+---
+
+## 0.62.0 — HARP writes the TraceMark tables to BigQuery
+
+**`tools/tracemark_load.py`**, over **`harp/tracemark_bq.py`**. Paul Merenda
+asked for HARP to write to the `tracemark_integration` tables directly. The
+loader reads the exporter's output and sends only rows TraceMark has not been
+given, recording what it sent in a ledger per target
+(`data/tracemark/ledger-<project>-<dataset>.json`). A row is fingerprinted
+without its export stamp, so re-exporting nine months sends nothing that has
+not moved.
+
+**Safe by default, because TraceMark's handling of updates is unconfirmed.**
+A changed entity or batch is sent again under its key. A changed shipment is
+held and listed - a new version restarts its DDS - and goes only with
+`--resend-changed-shipments`. A row gone from the export is listed, never
+deleted. Nothing is written without `--go`. Every row is checked against the
+schema and every geometry for validity before the first job. Tables go in
+reference order, one load job each, applied whole or not at all; the ledger is
+saved after each, and a failure stops the run. An empty ledger against a
+target already holding rows is a stop.
+
+**`replies`** reads the four reply tables from a `modified_at` watermark,
+writes CSVs and counts by status.
+
+**Points carry `display_geom`**: a closed, counter-clockwise, 64-segment circle
+of the stated area, for TraceMark's maps (Paul's request). 5,422 of the 5,435
+points in January-September; the rest have no area to size one by.
+
+The target is the config's new `tracemark` section, present in `harmac-dev`
+only.
+
+Tests: `tests/test_tracemark_bq.py`, 15, with BigQuery replaced by a fake.
+Full suite 237.
+
+---
+
+## 0.61.0 — every unit under a declared permit is kept
+
+**Declared permit units are P1a, not P2a.** 0.60.0 resolved Manke's 20
+permits to 34 units and sent them to detection as places to search; only the
+8 with harvest showing between July and September reached the month. Most of
+Manke's permits are numbered in 2024 and were cut before the window opened,
+so detection was discarding declared origin. A supplier naming a permit for
+the month's wood, with the boundary from the state register, is the same
+footing as a register block named by a mark on a delivery: finished, direct,
+and not searched. Every unit under the permit is declared, because the
+supplier did not say which one - a small over-declaration, in the safe
+direction. Applies to every supplier-declared permit (Manke, Willis). Permits
+HARP finds itself by company name in FPARS are unchanged: still searched.
+
+**A detection inside one gives way to it.** The rule that drops a detection
+sitting half or more inside a producer's declared area now covers declared
+permit units too (`detect.is_declared`), in the month build and across months
+in a lot package. Manke's county search area overlaps its own permits, and the
+same ground would otherwise be declared twice. Register blocks named by a mark
+are not covered - they never were.
+
+**Being P1a, they are read back.** A lot reaching a supplier's deliveries reads
+P1a and P1d areas from the two months before, so September's declared units
+reach October and November lots through Manke's deliveries, and sit in the
+`MANKE:<month>:P1` batch in the TraceMark export.
+
+**The run counts declared areas by tier.** It said "35 will join the harvest
+areas at P1d" for one producer area and 34 permit units.
+
+Tests: 4 more in `tests/test_declarations_workbook.py`. Full suite 222.
+
+---
+
+## 0.60.0 — Manke's monthly workbook, and declarations that reach their deliveries
+
+**A permit workbook is read.** `harp/declarations.py` now reads `.xlsx`
+declarations as well as CSVs and scans. Two layouts: a sheet with a permit
+column, and Manke's - an owner on a line of its own, its units beneath with a
+volume and the Forest Practices numbers in a notes cell (`FP# 2424760,
+2424761` is two permits). Recognised by contents. A workbook needs an exact
+permit header holding seven-digit numbers, or `FP#`-marked numbers in its
+cells, so the source register's `CUT_PERMIT` column does not qualify. None of
+the 48 workbooks on hand, the 35 in the intake among them, is mistaken for one. The month in the
+header ("Sept 2026 Volume") is checked against the run and a mismatch is said.
+
+**Declared units now reach the declarant's deliveries.** Units resolved from
+permit numbers carried the landowner as their supplier and no supplier code,
+so the link step gave them no delivery and no walkback could reach them. The
+Willis path had the same gap; it was never exercised end to end. Each
+declaration file is now matched to a delivering supplier by its name, against
+the month's delivery codes, and every unit it resolves carries that code.
+`ProducerName` keeps the owner the declaration names. Two suppliers declaring
+one permit each get their own copy. A file naming no delivering supplier is
+said to be linked to nothing.
+
+**Entries with no permit are listed, not dropped.** Volume a supplier declared
+with nothing to place it by - Hancock's third-party land, Fort Lewis, a yard of
+mixed DNR logs, Weyerhaeuser's `V` units - is logged with its volume and kept
+in the run report under `declared_without_permit`.
+
+Unchanged: resolution is the same FPARS lookup, the units are P2a and narrowed
+by detection, and everything downstream - library, walkback, TraceMark export
+- takes them as it takes any other area.
+
+`tests/test_declarations_workbook.py`: 7 tests. Full suite 218.
+
+---
+
+## 0.59.0 — the TraceMark export, against TraceMark's own schema
+
+**The export is rewritten.** It followed the Drax data model; TraceMark's
+integration schema is fixed, shared by 31 instances, and traces through
+batches. `tools/tracemark_export.py` now writes `sce_base.jsonl`,
+`production_batch.jsonl` and `transaction.jsonl`, shaped exactly as the
+`tracemark_integration` tables, plus `export_report.json`. The column
+definitions are kept in `harp/reference/tracemark/` and every row is
+checked against them by `harp/tracemark_schema.py` before anything is
+written.
+
+**Each harvest area is written once.** 20,150 library features over January
+to September are 9,185 pieces of ground: identical geometry, or the same
+block cleaned differently, is one entity, carrying its latest outline
+verbatim. The month and the supplier moved out of the key and into the
+batches. 135 entities changed outline between months; the history is in the
+report.
+
+**Batches.** Inbound: one per supplier per month, listing its harvest areas,
+and a `:P1` subset of log-arrival and declared areas for lots reaching back
+into that month. Outbound: one per lot, `<lot>:<month>` because lot ids are
+reused, listing the inbound batches its walkback reached. TraceMark builds the
+footprint; for all 689 lots it contains every plot of the HARP lot package.
+
+**Removed:** `sce_custom_*`, `sce_linkages`, delivery, production and recipe
+transactions, `event_time`, the replay, the digester entity, month-keyed
+harvest areas. Shipments remain, one line per advice, naming their lot.
 
 ---
 

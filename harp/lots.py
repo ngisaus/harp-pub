@@ -434,12 +434,12 @@ def _drop_inside_declared(feats: list, log=print) -> list:
         from shapely.strtree import STRtree
     except ImportError:
         return feats
+    from . import detect as detect_stage
 
     declared = []
     for f in feats:
         props = f.get("properties") or {}
-        kind = str(props.get("harp_geometry_kind") or "")
-        if kind == "producer_declared" or props.get("harp_tier") == "P1d":
+        if detect_stage.is_declared(props):
             try:
                 declared.append(shape(f["geometry"]))
             except Exception:

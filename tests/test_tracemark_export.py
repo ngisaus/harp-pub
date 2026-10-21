@@ -1,11 +1,9 @@
-"""The TraceMark exporter's two silent arithmetic failures, and the silo.
+"""The TraceMark exporter: three tables, each harvest area once.
 
-Both of these produced plausible numbers in every column, which is why
-neither was caught by looking at the output. The first sliced dates and the
-slice was correct for two months in three. The second wrote the lot's pulp
-weight where chip mass belonged, understating every chip figure by about 40%
-while still balancing against the lot - because it balanced against the wrong
-quantity.
+The tables are TraceMark's own (`harp/reference/tracemark/`). The tests below
+hold the exporter to the three things that went wrong before or would go
+wrong silently: geometry repeated across months and suppliers, a lot naming
+batches that do not exist, and dates sliced rather than parsed.
 """
 
 import importlib.util
@@ -21,267 +19,199 @@ _spec = importlib.util.spec_from_file_location(
 tmx = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tmx)
 
+from harp import tracemark_schema as tms                         # noqa: E402
+
+ADDED = "2026-10-20 12:00:00"
+
+
+def square(x0, y0, d=0.01):
+    return {"type": "Polygon", "coordinates": [[
+        [x0, y0], [x0 + d, y0], [x0 + d, y0 + d], [x0, y0 + d], [x0, y0]]]}
+
+
+def item(month, geom, place="GR2108-0001_001", tier="P1a", area="10",
+         suppliers=("MIDISL",), n=0):
+    import json
+    props = {"ProductionPlace": place, "harp_tier": tier, "Area": area,
+             "harp_delivery_suppliers": json.dumps(list(suppliers)),
+             "ProducerCountry": "CA", "harp_jurisdiction": "BC"}
+    return {"month": month, "n": n, "props": props,
+            "feature": {"type": "Feature", "geometry": geom,
+                        "properties": props},
+            "gkey": tmx.geom_key(geom)}
+
 
 # ── dates ──────────────────────────────────────────────────────────────────
 
-def test_a_csv_month_is_not_sliced_into_nonsense():
-    """July's delivery record is a CSV, so pandas hands back a string.
-
-    `str(value)[:10]` turned "7/4/2026 14:32" into "7/4/2026 1" on all 3,047
-    of that month's rows, in a field the schema marks NOT NULL.
-    """
-    assert tmx.iso_date("7/4/2026 14:32") == "2026-07-04"
-    assert tmx.iso_date("7/4/2026") == "2026-07-04"
-    assert tmx.iso_date("12/31/2026 23:59") == "2026-12-31"
-
-
-def test_an_xlsx_month_still_works():
-    """The case the slice got right, which is why it survived so long."""
+def test_dates_are_parsed_not_sliced():
+    """`str(value)[:10]` turned "7/4/2026 14:32" into "7/4/2026 1" and
+    "17-Jul-2026" into "17-Jul-202"."""
     from datetime import datetime
-    assert tmx.iso_date(datetime(2026, 8, 2, 0, 0)) == "2026-08-02"
-    assert tmx.iso_date("2026-08-02 00:00:00") == "2026-08-02"
-    assert tmx.iso_date("2026-08-02") == "2026-08-02"
-
-
-def test_an_advice_keeps_its_year():
-    """`17-Jul-2026`[:10] is `17-Jul-202`. The year was being cut in half."""
+    assert tmx.iso_date("7/4/2026 14:32") == "2026-07-04"
+    assert tmx.iso_date(datetime(2026, 8, 2)) == "2026-08-02"
     assert tmx.iso_date("17-Jul-2026") == "2026-07-17"
-    assert tmx.iso_date("07-Aug-2026") == "2026-08-07"
-
-
-def test_ocr_bleed_after_the_date_is_tolerated():
-    """A scanned advice reads the column beside the date into it:
-    `31-Aug-2026 onan STATES`. The date part is still a date."""
     assert tmx.iso_date("31-Aug-2026 onan STATES") == "2026-08-31"
 
 
 def test_an_unreadable_date_is_empty_rather_than_a_guess():
-    """A missing date is rejected at ingestion. A wrong one gets published."""
     for bad in ("", None, "nan", "NaT", "not a date", "0, 2026 Na STATES"):
         assert tmx.iso_date(bad) == "", bad
 
 
-# ── chip mass ──────────────────────────────────────────────────────────────
+# ── the schema ─────────────────────────────────────────────────────────────
 
-def test_chips_weigh_more_than_the_pulp_they_make():
-    """The bug, stated as the thing that should have been obvious.
-
-    NAK-3 is 26.944 ADT of pulp, 73.6% D Fir and 26.4% Hembal by measured
-    furnish. The exporter wrote 26,944 kg of chips for it - the lot's own
-    weight, apportioned by furnish. A kraft mill runs nearer two to one.
-    """
-    shares = {"DFIR": 19831 / 26944, "HEMBAL": 7113 / 26944}
-    got = tmx.chip_bdt(26.944, shares)
-    total = sum(got.values())
-    assert total > 26.944 * 1.5, total
-    assert round(total, 1) == 44.6, total
-    # Per species, because the factors differ by more than half and the sum
-    # cannot be apportioned after the fact.
-    assert round(got["DFIR"], 1) == 32.0
-    assert round(got["HEMBAL"], 1) == 12.6
+def test_the_three_tables_are_traceMarks_own():
+    for t in tms.TABLES:
+        assert tms.columns(t), t
+    assert "production_batch_keys" in tms.columns("production_batch")
+    assert "sces" in tms.columns("production_batch")
+    assert "custom_fields" in tms.columns("sce_base")
 
 
-def test_cedar_takes_more_volume_than_fir_for_the_same_pulp():
-    """7.75 m3 per ADT against 5.00. Apportioning a total would lose this."""
-    fir = tmx.chip_bdt(100.0, {"DFIR": 1.0})["DFIR"]
-    cedar = tmx.chip_bdt(100.0, {"RCEDAR": 1.0})["RCEDAR"]
-    assert cedar > fir * 1.5, (fir, cedar)
+def test_the_check_finds_what_a_load_would_reject():
+    good = {"batch_id": "L1", "supplier_code": "", "created_at": ADDED,
+            "created_by": "harp"}
+    assert tms.check("production_batch", good) == []
+    assert tms.check("production_batch", {**good, "batch_id": None})
+    assert tms.check("production_batch", {**good, "invented": 1})
+    assert tms.check("production_batch", {**good, "start_date": "9/1/2026"})
+    assert tms.check("production_batch", {**good, "sces": {"id": "x"}})
 
 
-def test_the_factors_are_harps_own_and_not_a_copy():
-    """If these ever disagree, the exporter and the walkback have drifted and
-    a lot's declared mass stops matching the ground declared behind it."""
-    from harp.lots import DEFAULT_FACTORS, Lot, chips_required
-    lot = Lot(lot_id="", earliest=None, latest=None, adt=500.0,
-              species={"DFIR": 0.5, "HEMBAL": 0.3, "RCEDAR": 0.2})
-    assert tmx.chip_bdt(500.0, dict(lot.species)) == \
-        chips_required(lot, DEFAULT_FACTORS)
+# ── one harvest area, one row ──────────────────────────────────────────────
+
+def test_the_same_ground_in_two_months_and_two_suppliers_is_one_entity():
+    g = square(-124, 49)
+    items = [item("2026-07", g, suppliers=("MIDISL",)),
+             item("2026-08", g, suppliers=("DCT", "MIDISL"))]
+    ents, changes = tmx.build_entities(items, log=lambda *_: None)
+    assert len(ents) == 1 and not changes
+    assert items[0]["sce_id"] == items[1]["sce_id"]
 
 
-# ── the plant ──────────────────────────────────────────────────────────────
-
-def test_there_is_no_silo_level():
-    """Removed deliberately: a derived movement between two derived
-    endpoints. If it comes back it should come back on purpose."""
-    assert not hasattr(tmx, "CHIP_SILO")
-    assert not hasattr(tmx, "SILO_OF_FURNISH")
-
-
-def test_one_digester_carries_the_transactions_and_three_do_not():
-    """Harmac do not record which vessel made a lot, so attributing one
-    would be a guess in a traceability record. The three real vessels are
-    still described."""
-    base, custom = tmx.storage_entities("2026-10-09")
-    assert len(base) == 4
-    carrying = [r for r in custom if r["carries_transactions"] == "yes"]
-    assert len(carrying) == 1
-    assert carrying[0]["sce_id"] == tmx.digester_key()
+def test_a_block_cleaned_differently_is_one_entity_with_its_latest_outline():
+    a = square(-124, 49)
+    b = {"type": "Polygon", "coordinates": [[
+        [-124, 49], [-123.99, 49], [-123.99, 49.01], [-123.9999, 49.01],
+        [-124, 49.01], [-124, 49]]]}
+    items = [item("2026-06", a, area="10.0"), item("2026-07", b, area="9.9")]
+    ents, changes = tmx.build_entities(items, log=lambda *_: None)
+    assert len(ents) == 1
+    (ent,) = ents.values()
+    assert ent["latest"]["month"] == "2026-07"
+    assert changes and changes[0]["kept"] == "2026-07"
 
 
-def test_static_entities_carry_no_month_in_their_key():
-    """The master list is the entity list. A month in the key made it a
-    stack of monthly copies, which is what the client asked us to stop."""
-    assert tmx.own_key("PILE", "DouglasFir") == "HARMAC:PILE:DouglasFir"
-    assert "2026" not in tmx.digester_key()
+def test_a_different_shape_under_the_same_name_is_a_different_entity():
+    items = [item("2026-07", square(-124, 49)),
+             item("2026-07", square(-120, 50), n=1)]
+    ents, _ = tmx.build_entities(items, log=lambda *_: None)
+    assert len(ents) == 2
 
 
-# ── destinations ───────────────────────────────────────────────────────────
-
-def test_a_scanned_advice_does_not_become_its_own_destination():
-    """Six of eleven advices are scans whose Ship To block comes out
-    interleaved with the columns beside it. Keyed per document, one
-    consignee became two destinations - one of them not a place name."""
-    advices = [
-        {"lot": "K-319", "ship_to": "MARINETTE, WI, UNITED STATES, 54143"},
-        {"lot": "K-317", "ship_to": "7, 2026 onan STATES, ved, THILMANY",
-         "scanned": "True"},
-        {"lot": "K-321", "ship_to": "MARINETTE, WI, UNITED STATES, 54143"},
-    ]
-    got = tmx.resolve_destinations(advices)
-    assert list(got) == ["K"]
-    assert got["K"]["name"] == "MARINETTE, WI, UNITED STATES, 54143"
-    assert got["K"]["from_scan"] == "no"
-    # The set-aside spelling is kept, so the client can see what was merged.
-    assert any("THILMANY" in s for s in got["K"]["spellings"])
+def test_the_key_does_not_depend_on_read_order():
+    g1, g2 = square(-124, 49), square(-120, 50)
+    one = [item("2026-07", g1), item("2026-08", g2, place="X", n=1)]
+    two = list(reversed([item("2026-07", g1), item("2026-08", g2, place="X",
+                                                   n=1)]))
+    k1, _ = tmx.build_entities(one, log=lambda *_: None)
+    k2, _ = tmx.build_entities(two, log=lambda *_: None)
+    assert sorted(k1) == sorted(k2)
 
 
-def test_a_consignee_known_only_from_a_scan_is_flagged():
-    """That flag is the list Harmac need in order to re-send those
-    documents as exports rather than photographs."""
-    got = tmx.resolve_destinations([
-        {"lot": "HANK-100", "ship_to": "e HANKUK PAPER MEG, CO., LTD.",
-         "scanned": "True"}])
-    assert got["HANK"]["from_scan"] == "yes"
+# ── batches ────────────────────────────────────────────────────────────────
+
+def test_inbound_batches_are_supplier_month_with_a_p1_subset():
+    items = [item("2026-07", square(-124, 49), tier="P1a",
+                  suppliers=("midisl",)),
+             item("2026-07", square(-120, 50), place="D1", tier="P3b",
+                  suppliers=("MIDISL",), n=1)]
+    tmx.build_entities(items, log=lambda *_: None)
+    b = tmx.inbound_batches(items)
+    assert len(b[("MIDISL", "MIDISL:2026-07")]) == 2
+    assert len(b[("MIDISL", "MIDISL:2026-07:P1")]) == 1
 
 
-def test_the_consignee_comes_from_harmacs_own_lot_numbering():
-    """Not an inference about who a customer is - the mill numbers its lots
-    by customer and the prefix is theirs."""
-    assert tmx.family("HAN-266") == "HAN"
-    assert tmx.family("HANK-101") == "HANK"
-    assert tmx.family("GLAT-156") == "GLAT"
-    assert tmx.family("K-317") == "K"
+def test_a_month_behind_the_walk_contributes_its_p1_batch_only():
+    batches = {("A", "A:2026-08"): {"x"}, ("A", "A:2026-07:P1"): {"y"},
+               ("A", "A:2026-07"): {"y", "z"}}
+    keys, missing = tmx.lot_keys([({"A"}, {"2026-08"})], batches,
+                                 {"2026-07", "2026-08"})
+    assert keys == {("A", "A:2026-08"), ("A", "A:2026-07:P1")}
+    assert not missing
 
 
-# ── NaN, which is truthy ───────────────────────────────────────────────────
-
-def test_a_blank_cell_does_not_poison_a_sum():
-    """`float(value or 0)` returns NaN here, because NaN is truthy: it
-    survives the `or` and then every total it touches reads `nan`."""
-    assert tmx.number(float("nan")) == 0.0
-    assert tmx.number("") == 0.0
-    assert tmx.number(None) == 0.0
-    assert tmx.number("1,234.5") == 1234.5
+def test_a_month_walked_by_one_run_is_named_in_full():
+    batches = {("A", "A:2026-08"): {"x"}, ("A", "A:2026-07:P1"): {"y"},
+               ("A", "A:2026-07"): {"y", "z"}}
+    keys, _ = tmx.lot_keys([({"A"}, {"2026-08"}), ({"A"}, {"2026-07"})],
+                           batches, {"2026-07", "2026-08"})
+    assert ("A", "A:2026-07") in keys and ("A", "A:2026-07:P1") not in keys
 
 
-# ── 0.57.0: Nathan's review of 12 October ──────────────────────────────────
-
-def test_a_missing_coordinate_is_no_geometry_rather_than_nan():
-    """The register's coordinate columns are empty on every row and pandas
-    reads them as NaN, which float() accepts. All 756 supply sources were
-    written as Point [NaN, NaN] - not valid JSON, rejected by GEOGRAPHY."""
-    nan = float("nan")
-    assert tmx.point(nan, nan) is None
-    assert tmx.point("", "") is None
-    assert tmx.point(None, None) is None
-    assert tmx.point(95.0, -123.0) is None          # latitude out of range
-    assert tmx.point(49.1, -123.9) == {"type": "Point",
-                                       "coordinates": [-123.9, 49.1]}
+def test_a_supplier_with_no_areas_is_reported_not_invented():
+    keys, missing = tmx.lot_keys([({"GHOST"}, {"2026-08"})], {}, {"2026-08"})
+    assert not keys and missing == {"GHOST"}
 
 
-def test_country_comes_from_the_state_not_its_first_two_letters():
-    """STATEID was truncated and written as the country: British Columbia
-    became "BC" and California became "CA", which reads as Canada."""
-    assert tmx.country_of("BC") == "CA"
-    assert tmx.country_of("WA") == "US"
-    assert tmx.country_of("CA") == "US"
-    assert tmx.country_of("") == ""
+# ── shipments ──────────────────────────────────────────────────────────────
+
+LOT = {"batch_id": "HAN-267:2026-09", "lot": "HAN-267", "month": "2026-09",
+       "start": "2026-09-01", "end": "2026-09-08", "grade": "M10C FB",
+       "customer": "HANSOL", "dispositions": ["HP075233-001"],
+       "keys": [("MIDISL", "MIDISL:2026-09")], "short": False}
+
+ADVICE = {"lot": "HAN-267", "order_no": "HP075233-001",
+          "ship_date": "9/20/2026", "admt": 1228.966, "pulp_spec": "M10C FB",
+          "customer_po": "95231151", "voyage_code": "SWIFT ARROW V.2606",
+          "ship_to": "HANSOL PAPER CO., LTD., SEOUL, KOREA, 100-192"}
 
 
-def test_supply_sources_are_keyed_by_supplier_with_no_month():
-    """The supplier ID is the inbound batch and the entity key both."""
-    assert tmx.supply_key("ALTA-MORTON") == "ALTA-MORTON"
-    assert "2026" not in tmx.supply_key("ALTA-MORTON")
+def test_a_shipment_names_its_lot_and_fits_the_table():
+    dest = tmx.destinations([ADVICE])
+    rows, unmatched = tmx.shipment_rows([ADVICE], [LOT], dest, ADDED)
+    assert not unmatched
+    (row,) = rows
+    assert row["production_batch_keys"] == [
+        {"batch_id": "HAN-267:2026-09", "supplier_code": ""}]
+    assert row["to_country_code"] == "KR"
+    assert row["item_weight"] == 1228966.0
+    assert tms.check("transaction", row) == []
 
 
-def test_destinations_are_keyed_by_consignee_code():
-    got = tmx.resolve_destinations([
-        {"lot": "HAN-266", "ship_to": "HANSOL PAPER CO., LTD., 24TH FL."}])
-    assert got["HAN"]["key"] == "HARMAC:DEST:HAN"
+def test_a_reused_lot_id_is_matched_by_its_mill_order():
+    earlier = {**LOT, "batch_id": "HAN-267:2026-05", "month": "2026-05",
+               "end": "2026-05-10", "dispositions": ["HP000001-001"]}
+    rows, _ = tmx.shipment_rows([ADVICE], [earlier, LOT],
+                                tmx.destinations([ADVICE]), ADDED)
+    assert rows[0]["production_batch_keys"][0]["batch_id"] == \
+        "HAN-267:2026-09"
 
 
-def _lot_list(tmp_path):
-    import pandas as pd
-    p = tmp_path / "Lot List.xlsx"
-    pd.DataFrame([{
-        "Lot ID": "HAN-267", "Inv Wt (kg)": 1000000,
-        # Timestamps, as a real lot list carries them.
-        "Earliest Prod Time": pd.Timestamp("2026-09-01 00:00:00"),
-        "Latest Prod Time": pd.Timestamp("2026-09-08 12:00:00"),
-        "Spec Name": "REG FB", "End User Name": "HANSOL",
-        "In Dispo": "HP075233-001", "Warehouse": "",
-        "DFIR": 60.0, "HEMBAL": 40.0, "RCEDAR": 0.0}]).to_excel(p, index=False)
-    return str(p)
+def test_a_digital_advice_is_preferred_over_a_scan_for_the_destination():
+    scan = {**ADVICE, "ship_to": "HANSOL PAPER CO,, LTD. Noe woo",
+            "scanned": True}
+    dest = tmx.destinations([scan, ADVICE])
+    assert dest["HAN"]["name"].endswith("100-192")
+    assert dest["HAN"]["key"] == "HARMAC:DEST:HAN"
 
 
-def test_one_production_batch_carries_its_recipe(tmp_path):
-    """One header per lot: line 01 the product, then one recipe line per
-    pile. There is no separate Reclaim transaction."""
-    rows = tmx.production_transactions(_lot_list(tmp_path), "2026-09", "x")
-    headers = {r["transaction_header"] for r in rows}
-    assert headers == {"PRD-2026-09-HAN-267"}
-    assert len(rows) == 3
-    product, *recipe = sorted(rows, key=lambda r: r["transaction_line"])
-    assert product["transaction_line"] == "01"
-    assert product["from_sce_type"] == "Digester"
-    assert product["to_sce_type"] == "BaledStorage"
-    assert product["workflow_code"] == "mill-record"
-    assert product["item_weight"] == "1000000"
-    assert {r["from_sce_id"] for r in recipe} == {
-        "HARMAC:PILE:DouglasFir", "HARMAC:PILE:HemBal"}
-    for r in recipe:
-        assert r["to_sce_type"] == "Digester"
-        assert r["workflow_code"] == "derived-apportionment"
-        assert r["transaction_line_count"] == 3
-    # chip mass at 100%, which exceeds the pulp it made
-    assert sum(float(r["item_weight"]) for r in recipe) > 1500000
+# ── references ─────────────────────────────────────────────────────────────
+
+def test_a_batch_naming_a_missing_entity_or_batch_is_caught():
+    sce = [tmx.sce_row("A~1", "HARP", "HarvestArea", "A", None,
+                       added=ADDED)]
+    pb = [{"batch_id": "S:2026-09", "supplier_code": "S",
+           "sces": [{"source": "HARP", "type": "HarvestArea", "id": "B~2"}],
+           "production_batch_keys": []},
+          {"batch_id": "L:2026-09", "supplier_code": "",
+           "sces": [], "production_batch_keys": [
+               {"batch_id": "T:2026-09", "supplier_code": "T"}]}]
+    problems = tmx.check_references(sce, pb, [])
+    assert len(problems) == 2
 
 
-def test_production_and_shipment_join_on_the_mill_order(tmp_path):
-    """The Production row carried the mill order and the Shipment row the
-    customer's PO in the same field, so they matched nothing."""
-    prd = tmx.production_transactions(_lot_list(tmp_path), "2026-09", "x")
-    advice = {"lot": "HAN-267", "order_no": "HP075233-001",
-              "customer_po": "95231151", "ship_date": "9/20/2026",
-              "order_date": "31-Aug-2026", "gross_kg": "1307445"}
-    picked = tmx.resolve_destinations([dict(advice, ship_to="HANSOL")])
-    shp = tmx.shipment_transactions([advice], "2026-09", "x", picked)[0]
-    assert shp["transaction_header"] == "HP075233-001"
-    assert shp["purchase_order_id"] == prd[0]["purchase_order_id"]
-    assert shp["purchase_order_line"] == "95231151"
-    # the ship date, not the order date, which preceded production
-    assert shp["shipment_date"] == "2026-09-20"
-    assert shp["to_sce_id"] == "HARMAC:DEST:HAN"
-
-
-def test_pile_and_pulp_group_follow_the_21_september_ruling():
-    """SPF is tipped on its own pile and counts as fir; cypress and the
-    January 'MIXED CE' code are cedar. One table - harp.pulp_groups - for
-    the walkback and the export alike."""
-    assert tmx.pile_of("SPF") == "SPF"
-    assert tmx.group_of("SPF") == "DFIR"
-    assert tmx.pile_of("MIXED CE") == "WesternRedCedar"
-    assert tmx.group_of("MIXED CE") == "RCEDAR"
-    assert tmx.pile_of("CY") == "WesternRedCedar"
-    assert tmx.group_of("CY") == "RCEDAR"
-    assert tmx.pile_of("FI") == "DouglasFir"
-    assert tmx.group_of("HE") == "HEMBAL"
-
-
-
-def test_recipe_lines_carry_the_run_anchor(tmp_path):
-    """event_time on a recipe line is the end of the run it describes, to
-    the second, which is what a walk from the tables orders against."""
-    rows = tmx.production_transactions(_lot_list(tmp_path), "2026-09", "x")
-    for r in rows:
-        assert r["event_time"] == "2026-09-08 12:00:00", r["event_time"]
+def test_there_is_no_digester_and_no_vestigial_table():
+    assert not hasattr(tmx, "DIGESTER")
+    assert not hasattr(tmx, "SCE_LINKAGES")
+    assert not hasattr(tmx, "production_transactions")
