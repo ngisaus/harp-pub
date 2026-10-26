@@ -105,7 +105,9 @@ HARP_SOURCE = "HARP"
 FIRST_PARTY = ""
 
 HARVEST_AREA = "HarvestArea"
-SUPPLY_SOURCE = "SupplySource"
+# "Supplier", not "SupplySource": an entity type containing the word Supplier
+# is what puts it in TraceMark's Suppliers module (Sarah Partridge, 22 October).
+SUPPLY_SOURCE = "Supplier"
 CHIP_PILE = "ChipPile"
 BALED_STORAGE = "BaledStorage"
 PORT_DISCHARGE = "PortDischarge"
@@ -438,6 +440,65 @@ def display_circle(geom: dict, area_ha) -> str | None:
     ring.append(ring[0])
     return json.dumps({"type": "Polygon", "coordinates": [ring]},
                       separators=(",", ":"))
+
+
+PROVINCE_CODE = {
+    "BRITISH COLUMBIA": "BC", "ALBERTA": "AB", "WASHINGTON": "WA",
+    "OREGON": "OR", "CALIFORNIA": "CA", "ALASKA": "AK", "IDAHO": "ID",
+    "MONTANA": "MT",
+}
+
+
+def regions_for_tracemark(rows: list) -> int:
+    """Country, province and district as TraceMark wants them.
+
+    Left empty on anything with geometry: TraceMark fills all three during
+    ingestion by matching the shape against its districts dataset, which is
+    consistent where ours was not ("BC" beside "BRITISH COLUMBIA"; a permit
+    name standing in for a district). Paul Merenda's request, 23 October.
+    An entity with no geometry gives the match nothing to work from, so it
+    keeps a standardised value - a two-letter province, and no district.
+
+    The export only. The library keeps every field it had.
+    """
+    blanked = 0
+    for r in rows:
+        if r.get("geom"):
+            if r.get("country") or r.get("province") or r.get("district"):
+                blanked += 1
+            r["country"] = r["province"] = r["district"] = None
+        else:
+            prov = text(r.get("province")).upper()
+            r["province"] = PROVINCE_CODE.get(prov, prov) or None
+            r["district"] = None
+    return blanked
+
+
+def supplier_linkages(rows: list, entities: dict, supplier_ids: set) -> dict:
+    """Each harvest area linked to every supplier that can deliver it.
+
+    TraceMark's linkages are a network diagram, not traceability: "there is,
+    or was, some supply relationship between these two nodes" (Paul Merenda).
+    So the link is every supplier whose deliveries reach the area in any month
+    - the same suppliers whose inbound batches list it - with no volume, since
+    none is known per area. Written on the harvest area, pointing downstream to
+    the supplier, as `linkages`. A supplier with no entity of its own is left
+    out rather than linked to nothing, and counted.
+    """
+    linked, missing = 0, set()
+    for r in rows:
+        if r.get("sce_type") != HARVEST_AREA:
+            continue
+        ent = entities.get(r["sce_id"]) or {}
+        sups = set()
+        for it in ent.get("members") or []:
+            sups.update(suppliers_of(it["props"]))
+        missing |= sups - supplier_ids
+        r["linkages"] = [{"dest_type": SUPPLY_SOURCE, "dest_source": s,
+                          "dest_id": s} for s in sorted(sups & supplier_ids)]
+        linked += bool(r["linkages"])
+    return {"harvest_areas_linked": linked,
+            "suppliers_without_entity": sorted(missing)}
 
 
 def harvest_area_rows(entities: dict, added: str) -> list:
@@ -955,6 +1016,15 @@ def main(argv=None) -> int:
                                house, None, MILL_COUNTRY, "BC", "", [], added))
 
     names = {r["sce_id"]: r["name"] for r in suppliers}
+    links = supplier_linkages(sce, entities, {r["sce_id"] for r in suppliers})
+    blanked = regions_for_tracemark(sce)
+    print("\nlinkages: {:,} harvest area(s) linked to their suppliers".format(
+        links["harvest_areas_linked"]))
+    if links["suppliers_without_entity"]:
+        print("  no supplier entity for: {}".format(
+            ", ".join(links["suppliers_without_entity"])))
+    print("regions: left for TraceMark's geo match on {:,} row(s) with "
+          "geometry".format(blanked))
     pb = batch_rows(batches, lots, names, added)
     txns, unmatched = shipment_rows(advices, lots, dest, added)
 
@@ -976,6 +1046,7 @@ def main(argv=None) -> int:
         "production_batch": {"inbound": inbound, "outbound": len(pb) - inbound},
         "transaction": {"shipments": len(txns)},
         "harvest_features_read": len(items),
+        "linkages": links,
         "outline_changes": changes,
         "lots": lot_report,
         "shipments_not_matched_to_a_lot": unmatched,

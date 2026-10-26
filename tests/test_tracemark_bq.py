@@ -258,3 +258,13 @@ def test_a_polygon_gets_no_display_geometry():
     assert tmx.display_circle(SQUARE, 10) is None
     assert tmx.display_circle({"type": "Point", "coordinates": [0, 0]},
                               0) is None
+
+
+def test_created_at_is_stamped_when_loaded_not_when_exported():
+    """TraceMark picks rows up by a recent created_at. An export loaded a day
+    later must not carry the day-old stamp."""
+    client = FakeClient()
+    run(export_folder([sce()], [batch()], [txn()]), ledger_path(), client,
+        go=True)
+    for _table, rows in client.loads:
+        assert all(r["created_at"] != ADDED for r in rows)

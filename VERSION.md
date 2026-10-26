@@ -4,9 +4,29 @@ The version lives in `pyproject.toml` and `harp/__init__.py`. This file records
 what changed and why; it does not assert a version of its own, because a third
 place to update is a third place to forget.
 
-Documents version separately. `docs/HARP_Design_v1_7_0.md` and
-`docs/Harmac_Pacific_Decisions_Log_v1_12.md` carry their own numbers and are not expected
+Documents version separately. `docs/HARP_Design_v1_8_0.md` and
+`docs/Harmac_Pacific_Decisions_Log_v1_13.md` carry their own numbers and are not expected
 to match the package.
+
+---
+
+## 0.63.0 — Export matches the TraceMark team's adjustments
+
+Asked for by Sarah Partridge on 22 October and confirmed by Paul Merenda on
+26 October. **`tools/tracemark_export.py`:** supply sources are written as
+`sce_type` `Supplier`, the type TraceMark's Suppliers module reads. On every
+row with geometry, `country`, `province` and `district` are left empty for
+TraceMark's geo match; rows without geometry keep the country and carry a
+two-letter province code. Each harvest area carries a linkage to every
+supplier that delivers it, in any month. **`harp/tracemark_bq.py`:**
+`created_at` is stamped when a row is loaded, since ingestion picks rows up by
+a recent `created_at`; it was already outside the fingerprint.
+
+Export only: the library keeps the regions it resolved. Nothing resent to
+DEV - the next load is October's, and it will resend nearly every entity
+under its key and list the 87 old `SupplySource` rows as gone, not deleted.
+
+Specification: `docs/Harmac_Pacific_TraceMark_Ingestion_Schema_v1_1.md`.
 
 ---
 

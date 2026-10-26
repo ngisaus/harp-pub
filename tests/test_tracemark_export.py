@@ -215,3 +215,37 @@ def test_there_is_no_digester_and_no_vestigial_table():
     assert not hasattr(tmx, "DIGESTER")
     assert not hasattr(tmx, "SCE_LINKAGES")
     assert not hasattr(tmx, "production_transactions")
+
+
+# ── what TraceMark asked for, 23 October ───────────────────────────────────
+
+def test_suppliers_are_the_supplier_type():
+    """An entity type with Supplier in it is what TraceMark's Suppliers module
+    lists."""
+    assert tmx.SUPPLY_SOURCE == "Supplier"
+
+
+def test_regions_are_left_to_the_geo_match_where_there_is_geometry():
+    rows = [tmx.sce_row("A~1", "HARP", "HarvestArea", "A", square(-124, 49),
+                        "CA", "BRITISH COLUMBIA", "a permit name", [], ADDED),
+            tmx.sce_row("HARMAC:PILE:SPF", "", "ChipPile", "SPF", None,
+                        "CA", "BRITISH COLUMBIA", "x", [], ADDED)]
+    assert tmx.regions_for_tracemark(rows) == 1
+    assert (rows[0]["country"], rows[0]["province"], rows[0]["district"]) \
+        == (None, None, None)
+    assert (rows[1]["country"], rows[1]["province"], rows[1]["district"]) \
+        == ("CA", "BC", None)
+
+
+def test_each_harvest_area_links_to_every_supplier_that_reaches_it():
+    g = square(-124, 49)
+    items = [item("2026-07", g, suppliers=("MIDISL",)),
+             item("2026-08", g, suppliers=("DCT", "GHOST"))]
+    ents, _ = tmx.build_entities(items, log=lambda *_: None)
+    rows = tmx.harvest_area_rows(ents, ADDED)
+    got = tmx.supplier_linkages(rows, ents, {"MIDISL", "DCT"})
+    assert rows[0]["linkages"] == [
+        {"dest_type": "Supplier", "dest_source": "DCT", "dest_id": "DCT"},
+        {"dest_type": "Supplier", "dest_source": "MIDISL", "dest_id": "MIDISL"}]
+    assert got["suppliers_without_entity"] == ["GHOST"]
+    assert tms.check("sce_base", rows[0]) == []

@@ -2,7 +2,7 @@
 
 # HARP — Harvest Area Resolution Pipeline
 
-**Version 0.62.0** · 21 October 2026 · see `VERSION.md` for what changed
+**Version 0.63.0** · 26 October 2026 · see `VERSION.md` for what changed
 
 HARP aggregates likely harvest areas associated with timber log and wood chip purchases by Harmac Pacific.
 
@@ -163,7 +163,12 @@ problem says so and exits non-zero.
 A harvest area stored as a point also carries `display_geom`: a circle of its
 stated area, for TraceMark's maps. It is never the declared geometry.
 
-The specification is `Harmac_Pacific_TraceMark_Ingestion_Schema_v1_0.md`.
+Suppliers are written as type `Supplier`. Each harvest area links to every
+supplier that delivers it. On rows with geometry, country, province and
+district are left empty for TraceMark to fill by geo match; the library keeps
+its own. `created_at` is set by the loader when a row is sent.
+
+The specification is `Harmac_Pacific_TraceMark_Ingestion_Schema_v1_1.md`.
 
 ### Sending them to BigQuery
 
@@ -660,11 +665,11 @@ its state so that a file moved out of context still explains itself.
 
 ## Documentation
 
-`docs/HARP_Design_v1_7_0.md`
+`docs/HARP_Design_v1_8_0.md`
 
 Detailed description of the pipeline, resolution methods, precision tiers, and processing workflow.
 
-`docs/Harmac_Pacific_Decisions_Log_v1_12.md`
+`docs/Harmac_Pacific_Decisions_Log_v1_13.md`
 
 Record of significant design decisions, including the date, rationale, and any later reversals.
 

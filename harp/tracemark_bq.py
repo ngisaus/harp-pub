@@ -353,8 +353,14 @@ def load(export_dir: str, project: str, dataset: str, ledger_path: str,
             "right.".format(target))
         return 1
 
+    # Stamped now, not when the export was made. TraceMark's ingestion picks
+    # up rows by a recent `created_at` (Paul Merenda, 23 October); an export
+    # loaded a day after it was written would otherwise be skipped silently.
+    # The fingerprint leaves `created_at` out, so this changes nothing about
+    # what counts as new.
+    stamp = now()
     for table in ORDER:
-        rows = p[table]["write"]
+        rows = [dict(r, created_at=stamp) for r in p[table]["write"]]
         if not rows:
             continue
         table_id = "{}.{}.{}".format(project, dataset, table)
