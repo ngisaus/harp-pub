@@ -4,9 +4,56 @@ The version lives in `pyproject.toml` and `harp/__init__.py`. This file records
 what changed and why; it does not assert a version of its own, because a third
 place to update is a third place to forget.
 
-Documents version separately. `docs/HARP_Design_v1_8_0.md` and
-`docs/Harmac_Pacific_Decisions_Log_v1_13.md` carry their own numbers and are not expected
+Documents version separately. `docs/HARP_Design_v1_9_0.md` and
+`docs/Harmac_Pacific_Decisions_Log_v1_16.md` carry their own numbers and are not expected
 to match the package.
+
+---
+
+## 0.65.0 — Cloud Run
+
+**`harp/cloudrun.py`.** Runs one HARP command as a Cloud Run job with its
+state in a bucket: takes a lock, copies `data`, `harp-library` and
+`harp-quarantine` down, runs the command, copies back what changed - new and
+changed files up, removed files deleted - and releases the lock. A failed
+command copies nothing back, so the bucket stays as it was; the exception is
+`tracemark`, after which the state always goes back up, ledger first, because
+a load that half-wrote has still changed TraceMark. Commands: `harp`,
+`export`, `tracemark`, `check`, `status`.
+
+**`cloud/`.** The Dockerfile (Python 3.13, Tesseract, Poppler, the NGIS
+libraries as wheels, HARP editable in `/app`) and `setup.ps1`, which sets up a
+project (Artifact Registry, a versioned bucket, the `harp-runner` service
+account), builds, migrates the laptop's state, deploys the job, and for prd
+copies the image proven in dev rather than rebuilding it.
+
+Not in the image: `ngis-eo`, whose detection functions HARP never calls, and
+`tracemark-eo`, which HARP never imports. `bcparcel` is.
+
+**`pack_source.py` 2.2.** `--cloud` writes `harp_cloud_build/`, the source
+plus the wheels and the Dockerfile at its root. `cloud/` is carried in both
+modes; the wheels never go into the zip or the repo.
+
+---
+
+## 0.64.0 — Chip pile linkages
+
+**`tools/tracemark_export.py`.** Suppliers and harvest areas link to the chip
+piles they fed, so TraceMark's Chip Piles screen shows the ground behind each
+pile rather than none. A load's pile is its species (`SPECIESID`), and the
+delivery record names the supplier and month. A supplier links to every pile
+its loads were tipped on; a harvest area links to the piles its supplier-months
+fed - the footing of the inbound batch that lists it, so a supplier delivering
+two species in a month links its areas that month to both. No volume. Baled
+storage and discharge destinations still carry none: tying them to ground
+means tracing lots to warehouses and ports.
+
+Shipment advices are now read from the intake folder by default, where the
+drops put them. `--advices data/advices`, as the README had it, pointed at an
+empty folder and exported no shipments, ports or warehouses without
+complaint; a run that finds no advices now warns.
+
+Specification: `docs/Harmac_Pacific_TraceMark_Ingestion_Schema_v1_2.md`.
 
 ---
 
@@ -26,7 +73,7 @@ Export only: the library keeps the regions it resolved. Nothing resent to
 DEV - the next load is October's, and it will resend nearly every entity
 under its key and list the 87 old `SupplySource` rows as gone, not deleted.
 
-Specification: `docs/Harmac_Pacific_TraceMark_Ingestion_Schema_v1_1.md`.
+Specification: `docs/Harmac_Pacific_TraceMark_Ingestion_Schema_v1_2.md`.
 
 ---
 

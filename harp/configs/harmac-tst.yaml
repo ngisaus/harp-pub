@@ -1,0 +1,287 @@
+# HARP - local development
+#
+# Paths are relative to the repo root. Nothing here touches GCP, so this runs
+# with no credentials beyond the public BC endpoints.
+
+client: harmac
+environment: dev
+
+paths:
+  # The monthly input library. One folder per month, one folder per
+  # submission inside it - a month arrives as -001, and a corrected month
+  # arrives as -002 with the original left exactly as it was processed.
+  #
+  #     <intake>/2026-05/2026-05-001/
+  #
+  # A lot walkback reads across months from here: walking back from when a
+  # lot finished can reach through several months of deliveries before the
+  # mass is covered. Set it to a gs:// path in the cloud and nothing else
+  # changes.
+  intake: ./data/intake/monthly
+  inbox:    ./data/inbox
+  staging:  ./data/staging
+  outbox:   ./data/outbox
+  rejects:  ./data/rejects
+  manifest: ./data/manifest
+
+bigquery:
+  enabled: false
+
+# Where tools/tracemark_load.py writes the three integration tables. Only a
+# config with this section can be written from - harmac-prd has none until the
+# DEV load has been accepted.
+tracemark:
+  project: ngis-harmac-tms-tst-uswe1
+  dataset: tracemark_integration
+
+sources:
+  library:
+    # Beside the repo folders rather than outside them: the shelf and the
+    # quarantine both sit here, and .gitignore keeps them out of version
+    # control. Written as ../harp-library once, which resolved a level too
+    # high - the CLI could not find months the GUI had shelved, and a lot
+    # that was fully covered came back as "no month in the library".
+    path: ./harp-library
+
+    # Nothing reaches the shelf without a person saying so. The eventual
+    # intent is a service that promotes clean months itself; until the
+    # cleaner is tuned for this data rather than for supplier submissions, a
+    # human looks first.
+    # Outside the library. The library is an archive of finished months and
+    # nothing in it should need qualifying; a month that failed validation is
+    # a work item and belongs where work items live.
+    quarantine: ./harp-quarantine
+
+    require_approval: true
+
+    # Validate, clean, validate again, up to this many rounds. Required
+    # findings still standing after the last one send the month to
+    # quarantine rather than pending.
+    max_passes: 3
+
+    # A submission-level fallback only - each plot's own ProducerCountry wins,
+    # and HARP sets that from the plot's own coordinates. Fixed at CA, it
+    # declared every Washington plot Canadian.
+    country_iso2: null
+
+    # Required findings that are reported but not enforced - they do not send
+    # a month to quarantine. Judged, not ignored:
+    #
+    #   2.1.2  plot outside declared country. Fires on the BC coast, where
+    #          the boundary file is accurate to about a kilometre and a cut
+    #          block is two hundred metres across. A plot genuinely in the
+    #          wrong country is out by tens of kilometres, and HARP takes
+    #          every plot's country from its own coordinates in any case.
+    #   2.1.5  mixed-country submission. A month holds both countries; a due
+    #          diligence statement is per country, and TraceMark splits on
+    #          ProducerCountry downstream.
+    #
+    # For live months rather than the historical backfill, take 2.1.2 out of
+    # this list: a new supplier's jurisdiction will not have been checked by
+    # anyone, and that is when a real cross-border error is most likely.
+    suppress: ["2.1.2", "2.1.5"]
+
+    # Passed to eudr_clean. Every one of these changes what is being asserted
+    # about a plot. See docs/HPA1_EUDR_Processing_Settings_v1_0.md.
+    clean:
+      # Fill a hole below the threshold; cut the rest open.
+      #
+      # A reserve of a few hundred square metres is rounding, and filling it
+      # declares almost nothing. An 18 ha reserve inside a 65 ha block is not:
+      # filling declares ground the producer says was not cut, and emitting
+      # the hole as its own plot declares that ground twice. Above the
+      # threshold the block is cut open with a five metre corridor to its
+      # edge, which does neither and costs about a hundred square metres.
+      #
+      # The client returned lot packages over holes in the geometry. Needs
+      # eudr_clean 0.5.8 or later.
+      #
+      # Below the threshold the hole is filled. At or above it the block is
+      # cut open with the corridor.
+      #
+      # One hectare, chosen as a round number that holds up when somebody
+      # asks why. A hole worth excluding from a declaration is a reserve a
+      # person walked around, and in this supply base those are hectares
+      # rather than fractions of one; below that figure a hole is detail in
+      # a boundary rather than ground anybody set aside.
+      #
+      # January measured: 246 holes, the largest 3.77 ha inside a 19.2 ha
+      # block. At 1.0 that fills 235 and cuts open the 11 that are real
+      # reserves, and what the month over-declares is 42.0 ha of 8,127 -
+      # half a percent.
+      hole_mode: fill_or_split
+      hole_threshold: 1.0
+      fix_overlaps: true
+      convert_degenerate_to_points: false
+      convert_small_polygons: true
+      clean_properties: true
+      pad_short_coordinates: true
+      remove_proximate_vertices: true
+      parallel: true
+
+  species:
+    # What was growing on each harvest area, from the Canadian species raster
+    # and the US forest type raster. On by default; a run without Earth Engine
+    # reachable says so and carries on without it.
+    enabled: true
+    # Pencilled in. Any registered Earth Engine project works - this is the
+    # one the detection service runs from.
+    project: eo-sandbox
+
+  supply:
+    # The month's work comes from the delivery record: what arrived, rather
+    # than everything in the register. Toll chippers receive the client's own
+    # logs and return chips, so a receipt from one resolves to the pool of
+    # marks routed there rather than to the chipper's own town.
+    toll_chippers:
+      MIDISL: ["MIDISL", "MID ISLAND"]
+      DCT: ["DCT", "CHAMBERS", "LADYSMITH", "JORDAN RIVER"]
+      CWI-CC: ["COASTLAND", "CWI-CC"]
+      FFP: ["FRANKLIN CUSTOM"]
+      CAHOY: ["CHIPS AHOY"]
+      LONGHOH: ["LONGHOH"]
+      S&R: ["S&R YARD"]
+    # Log sort yards and the chipper each feeds, by the location code on the
+    # scale returns. Taken as DCT's yards pending the client's confirmation.
+    chipper_yards:
+      DCT: ["CLM", "CLN", "JDR"]
+
+  reference:
+    # The supplier alias table, mill locations and stated areas. Shipped with
+    # the package; set a folder here to use a different set. A file already
+    # sitting in data/registry is preferred over the packaged copy either way,
+    # so editing one locally does what you expect.
+    path: ""
+
+  gaps:
+    # Estimate what the detection service and the species rasters could not
+    # answer, from the nearest features that could.
+    #
+    # On. A deliverable with blank fields is not a deliverable, and the
+    # services leave a few percent unanswered every month. Every filled
+    # feature is marked on harp_estimated and its basis says so.
+    enabled: true
+    neighbours: 5
+    max_km: 20
+    # Above this share of the month, estimating is no longer filling gaps -
+    # it is covering for something that went wrong earlier, and the run says
+    # so loudly.
+    warn_above: 0.15
+
+    # A registered block with no harvest end date is dated from when its
+    # mark arrived at the mill. The block exists because the mark
+    # arrived, so the arrival is evidence rather than inference: the
+    # wood was cut by then, and the estimate can only err late.
+    #
+    #   a start and no end  -> end = start + the median run, never
+    #                          later than the arrival
+    #   neither date        -> end = the arrival, start set back by
+    #                          the wider percentile, those blocks
+    #                          being the ones detection missed
+    #
+    # Both are marked estimated and say how they were placed.
+    from_arrival: true
+    open_pct: 0.50
+    unknown_pct: 0.90
+    # Below this many dated harvests a month measures from the
+    # library instead of itself. July holds seventeen.
+    own_month_floor: 30
+
+  lots:
+    # From the client's own master data table, 31 August 2026. Awaiting
+    # confirmation - see the email to Angela.
+    #
+    # Cubic metres of chips per air-dry tonne of pulp. Cedar takes over half
+    # again as much volume as fir for the same tonne of pulp, so the walkback
+    # cannot be done on the total and apportioned after.
+    chip_m3_per_adt:
+      DFIR:   5.00
+      HEMBAL: 5.50
+      RCEDAR: 7.75
+
+    # The client records this as 3.375 BDU/m3. Taken literally that is 3.7
+    # tonnes of dry fibre in a cubic metre of chips - denser than solid wood,
+    # and chips are mostly air. Used as m3 per BDU, which gives about 0.32
+    # BDT/m3 and a chips-to-pulp ratio of 1.66:1. A kraft mill should show
+    # near 2:1, so the inverted reading is the right one.
+    chip_m3_per_bdu: 3.375
+
+    # A bone dry unit is 2,400 lb.
+    tonnes_per_bdu: 1.0886
+
+    # The walkback covers twice the lot's requirement. Piles do not empty
+    # cleanly, and over-declaring is the failure that survives an audit.
+    walkback_multiple: 2.0
+
+  ften:
+    # Nanaimo Forest Products Ltd - verified against the live service.
+    # Note "HARMAC" as a name filter returns nothing; always use the number.
+    default_client_number: "00158809"
+    district_field: GEOGRAPHIC_DISTRICT_NAME
+    # Read by `harp ften` and `harp resolve`, deliberately not by `harp run`.
+    #
+    # It requires DISTURBANCE_START_DATE and DISTURBANCE_END_DATE, and the
+    # register barely populates them - filtering 3,339 blocks to since-2024
+    # left fifteen. Applying it to a month would drop most of it.
+    #
+    # Detection answers the same question better: a block that was not cut
+    # shows no change in the window, which is evidence rather than a null
+    # field.
+    completion_rule:
+      require_end_date: true
+      require_start: true
+      start_after: "2025-07-01"
+
+  detection:
+    # The largest submission the service is given at once.
+    #
+    # The union is split into batches of whole parts under this size; the
+    # parts are the same parts, so nothing about what is searched changes.
+    #
+    # Set low deliberately. 39.8 MB was refused outright with HTTP 413, and
+    # 25 MB and 10 MB were both accepted and then failed inside the service,
+    # on its own connection to BigQuery. The months that have gone through
+    # were 1.3 and 1.5 MB, so the working size is somewhere below that - and
+    # more, smaller jobs cost only time.
+    max_submit_mb: 2
+    # How far before the declared month detection looks.
+    #
+    # A chip delivered in May came from a log cut before May. Searching only
+    # May finds harvest that has not been delivered yet and misses what fed
+    # the month. The window reaches back this many months and still ends at
+    # the month's end, because some of what a month delivers really was cut
+    # within it.
+    #
+    # Two is a working assumption about turnaround, not a measurement. If a
+    # month's detections cluster at the very start of its window, raise it.
+    lag_months: 2
+    # How HARP calls tracemark-eo. Undecided - library or deployed service.
+    mode: unset
+
+  supplier_file:
+    accepted: [geojson, shp, gpkg, kml]
+
+  hbs:
+    # Public timber mark record. No credentials. Used whenever an identifier
+    # fails the cutblock layer, to establish whether the land is Crown or
+    # private and who holds the mark.
+    enabled: true
+    delay_seconds: 0.45
+
+  private_marks:
+    # BC scaled-timbermark extracts. A registry, not client data - the files
+    # hold 1,907 marks across 23 districts, of which this client uses a few
+    # dozen. Resolved parcels are cached per PID and shared across clients.
+    #
+    # The extracts are NOT cumulative: the most recently processed file covers
+    # 27.7% of the year, so every file is unioned. Needs the bcparcel package.
+    enabled: true
+    extracts_dir: ./data/registry/bc_private_timber_marks
+
+resolution:
+  # A raw client list needs no curation. These only fill gaps in it.
+  default_jurisdiction: BC
+  cache: ./data/cache
+  # Apply the completion rule to returned rows rather than in the query - a
+  # date predicate forces a full scan of 222,129 blocks.
+  apply_completion_rule: true

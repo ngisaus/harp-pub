@@ -30,3 +30,7 @@ service-account*.json
 
 !harp/reference/*.csv
 !harp/reference/*.geojson
+
+# Cloud build output and per-machine wheels
+harp_cloud_build/
+cloud/wheels/

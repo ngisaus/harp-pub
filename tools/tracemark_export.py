@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Write HARP's output as TraceMark's three integration tables.
 
-    python tools/tracemark_export.py 2026-01..2026-09 --intake <dir> \
-        --library <dir> --advices <dir> --out <dir>
+    python tools/tracemark_export.py 2026-01..2026-09 [--intake <dir>] \
+        [--library <dir>] [--advices <dir>] [--out <dir>]
+
+Shipment advices are looked for in the intake folder, where each month's drop
+puts them, unless --advices names another.
 
 Three files, newline-delimited JSON, one row per line, shaped exactly as the
 `tracemark_integration` tables in BigQuery:
@@ -604,24 +607,72 @@ def pile_of(species: str) -> str:
         return ""
 
 
-def chip_pile_rows(intake: str, months: list, added: str) -> list:
-    """The chip piles the months' loads were tipped on."""
+def pile_deliveries(intake: str, months: list) -> tuple:
+    """Which pile each supplier's loads were tipped on, month by month.
+
+    Returns ({pile: species names seen}, {(supplier, month): {pile}}). A
+    load's pile is its species; the delivery record says which supplier
+    brought it and when.
+    """
     piles: dict = {}
+    fed: dict = {}
     for month in months:
         path = find(os.path.join(intake, month), "*Load_Delivery*")
         if not path or not path.lower().endswith((".xlsx", ".csv")):
             continue
         for _, r in read_table(path).iterrows():
             pile = pile_of(text(r.get("SPECIESID")))
-            if pile:
-                piles.setdefault(pile, set()).add(
-                    text(r.get("SP_NAME")) or text(r.get("SPECIESID")))
+            if not pile:
+                continue
+            piles.setdefault(pile, set()).add(
+                text(r.get("SP_NAME")) or text(r.get("SPECIESID")))
+            sup = text(r.get("SUPPID")).upper()
+            if sup:
+                fed.setdefault((sup, month), set()).add(pile)
+    return piles, fed
+
+
+def chip_pile_rows(piles: dict, added: str) -> list:
+    """The chip piles the months' loads were tipped on."""
     return [sce_row(own_key("PILE", p), FIRST_PARTY, CHIP_PILE, p, None,
                     MILL_COUNTRY, "BC", "",
                     customs(custom("species_seen",
                                    "; ".join(sorted(x for x in s if x)))),
                     added)
             for p, s in sorted(piles.items())]
+
+
+def pile_linkages(rows: list, entities: dict, fed: dict) -> dict:
+    """Suppliers and harvest areas linked to the chip piles they fed.
+
+    A supplier links to every pile its loads were tipped on, in any month of
+    the export. A harvest area links to the piles its supplier-months fed:
+    the same footing as the inbound batch that lists it, so a supplier
+    delivering two species in a month links its areas that month to both.
+    Appended to whatever linkages a row already has. No volume.
+    """
+    def link(pile):
+        return {"dest_type": CHIP_PILE, "dest_source": FIRST_PARTY,
+                "dest_id": own_key("PILE", pile)}
+
+    by_supplier: dict = {}
+    for (sup, _month), got in fed.items():
+        by_supplier.setdefault(sup, set()).update(got)
+    areas = suppliers = 0
+    for r in rows:
+        piles = set()
+        if r.get("sce_type") == SUPPLY_SOURCE:
+            piles = by_supplier.get(r["sce_id"], set())
+            suppliers += bool(piles)
+        elif r.get("sce_type") == HARVEST_AREA:
+            for it in (entities.get(r["sce_id"]) or {}).get("members") or []:
+                for sup in suppliers_of(it["props"]):
+                    piles |= fed.get((sup, it["month"]), set())
+            areas += bool(piles)
+        if piles:
+            r["linkages"] = (r.get("linkages") or []) + [
+                link(p) for p in sorted(piles)]
+    return {"harvest_areas_linked": areas, "suppliers_linked": suppliers}
 
 
 BALE_ALL = "Baled storage"
@@ -978,7 +1029,8 @@ def main(argv=None) -> int:
     ap.add_argument("--intake", default="data/intake/monthly")
     ap.add_argument("--library", default="harp-library")
     ap.add_argument("--advices", default="",
-                    help="folder of shipment advices, searched recursively")
+                    help="folder of shipment advices, searched recursively. "
+                         "Default: the intake folder, where the drops put them")
     ap.add_argument("--out", default="data/outbox/tracemark")
     args = ap.parse_args(argv)
 
@@ -1000,13 +1052,18 @@ def main(argv=None) -> int:
     sce = harvest_area_rows(entities, added)
     suppliers = supply_source_rows(args.intake, months, added)
     sce += suppliers
-    sce += chip_pile_rows(args.intake, months, added)
+    piles, fed = pile_deliveries(args.intake, months)
+    sce += chip_pile_rows(piles, added)
     sce.append(sce_row(bale_key(""), FIRST_PARTY, BALED_STORAGE, BALE_ALL,
                        None, MILL_COUNTRY, "BC", "",
                        customs(custom("note", "warehouse not recorded")),
                        added))
 
-    advices = read_advices(args.advices) if args.advices else []
+    advices = read_advices(args.advices or args.intake)
+    if not advices:
+        print("\nWARNING: no shipment advices found under {} - no shipments, "
+              "ports or warehouses will be written".format(
+                  args.advices or args.intake))
     dest = destinations(advices)
     sce += destination_rows(dest, added)
     for got in advices:
@@ -1017,12 +1074,16 @@ def main(argv=None) -> int:
 
     names = {r["sce_id"]: r["name"] for r in suppliers}
     links = supplier_linkages(sce, entities, {r["sce_id"] for r in suppliers})
+    pile_links = pile_linkages(sce, entities, fed)
     blanked = regions_for_tracemark(sce)
     print("\nlinkages: {:,} harvest area(s) linked to their suppliers".format(
         links["harvest_areas_linked"]))
     if links["suppliers_without_entity"]:
         print("  no supplier entity for: {}".format(
             ", ".join(links["suppliers_without_entity"])))
+    print("  {:,} harvest area(s) and {:,} supplier(s) linked to the chip piles "
+          "they fed".format(pile_links["harvest_areas_linked"],
+                            pile_links["suppliers_linked"]))
     print("regions: left for TraceMark's geo match on {:,} row(s) with "
           "geometry".format(blanked))
     pb = batch_rows(batches, lots, names, added)
@@ -1046,7 +1107,7 @@ def main(argv=None) -> int:
         "production_batch": {"inbound": inbound, "outbound": len(pb) - inbound},
         "transaction": {"shipments": len(txns)},
         "harvest_features_read": len(items),
-        "linkages": links,
+        "linkages": dict(links, chip_piles=pile_links),
         "outline_changes": changes,
         "lots": lot_report,
         "shipments_not_matched_to_a_lot": unmatched,
@@ -1065,6 +1126,8 @@ def main(argv=None) -> int:
     print("production_batch  {:>8,}  ({:,} inbound, {:,} lots)".format(
         len(pb), inbound, len(pb) - inbound))
     print("transaction       {:>8,}  shipments".format(len(txns)))
+    if not txns:
+        print("  NONE - check where the shipment advices are (--advices)")
     if lot_report["short"]:
         print("  {} lot(s) whose deliveries do not cover 200%".format(
             len(lot_report["short"])))

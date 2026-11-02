@@ -2,7 +2,7 @@
 
 # HARP — Harvest Area Resolution Pipeline
 
-**Version 0.63.0** · 26 October 2026 · see `VERSION.md` for what changed
+**Version 0.65.0** · 2 November 2026 · see `VERSION.md` for what changed
 
 HARP aggregates likely harvest areas associated with timber log and wood chip purchases by Harmac Pacific.
 
@@ -134,7 +134,12 @@ draw, `--files` lists what each file in the drop was taken to be, and
 integration tables. It is the last step of the pipeline and the only one
 whose output leaves for another system. It writes files; it sends nothing.
 
-    python tools/tracemark_export.py 2026-01..2026-09 --advices data/advices
+    python tools/tracemark_export.py 2026-01..2026-09
+
+Shipment advices are read from the month folders under the intake folder,
+where each drop puts them; `--advices <dir>` points elsewhere. A run that
+finds none says so loudly: without them there are no shipments, ports or
+warehouses, and a load would list all of them as gone.
 
 Give it a range: a lot reaches back two months for log-arrival and declared
 plots, and only months inside the export can be reached.
@@ -164,11 +169,12 @@ A harvest area stored as a point also carries `display_geom`: a circle of its
 stated area, for TraceMark's maps. It is never the declared geometry.
 
 Suppliers are written as type `Supplier`. Each harvest area links to every
-supplier that delivers it. On rows with geometry, country, province and
+supplier that delivers it, and to the chip piles those suppliers' loads were
+tipped on that month; each supplier links to its piles. On rows with geometry, country, province and
 district are left empty for TraceMark to fill by geo match; the library keeps
 its own. `created_at` is set by the loader when a row is sent.
 
-The specification is `Harmac_Pacific_TraceMark_Ingestion_Schema_v1_1.md`.
+The specification is `Harmac_Pacific_TraceMark_Ingestion_Schema_v1_2.md`.
 
 ### Sending them to BigQuery
 
@@ -665,11 +671,11 @@ its state so that a file moved out of context still explains itself.
 
 ## Documentation
 
-`docs/HARP_Design_v1_8_0.md`
+`docs/HARP_Design_v1_9_0.md`
 
 Detailed description of the pipeline, resolution methods, precision tiers, and processing workflow.
 
-`docs/Harmac_Pacific_Decisions_Log_v1_13.md`
+`docs/Harmac_Pacific_Decisions_Log_v1_16.md`
 
 Record of significant design decisions, including the date, rationale, and any later reversals.
 

@@ -249,3 +249,31 @@ def test_each_harvest_area_links_to_every_supplier_that_reaches_it():
         {"dest_type": "Supplier", "dest_source": "MIDISL", "dest_id": "MIDISL"}]
     assert got["suppliers_without_entity"] == ["GHOST"]
     assert tms.check("sce_base", rows[0]) == []
+
+
+def test_areas_and_suppliers_link_to_the_piles_their_loads_fed():
+    g, h = square(-124, 49), square(-123, 49)
+    items = [item("2026-07", g, suppliers=("MIDISL",)),
+             item("2026-08", h, suppliers=("DCT",))]
+    ents, _ = tmx.build_entities(items, log=lambda *_: None)
+    rows = tmx.harvest_area_rows(ents, ADDED)
+    sup = tmx.sce_row("MIDISL", "MIDISL", "Supplier", "Mid Island", None,
+                      "CA", "BC", "", [], ADDED)
+    rows.append(sup)
+    tmx.supplier_linkages(rows, ents, {"MIDISL", "DCT"})
+    fed = {("MIDISL", "2026-07"): {"HemBal", "DouglasFir"},
+           ("MIDISL", "2026-08"): {"SPF"},
+           ("DCT", "2026-07"): {"SPF"}}
+    got = tmx.pile_linkages(rows, ents, fed)
+    area_g = next(r for r in rows if r["sce_type"] == "HarvestArea"
+                  and "MIDISL" in str(r["linkages"]))
+    piles = [l["dest_id"] for l in area_g["linkages"]
+             if l["dest_type"] == "ChipPile"]
+    # July's MIDISL loads only - not August's SPF, and not DCT's July
+    assert piles == ["HARMAC:PILE:DouglasFir", "HARMAC:PILE:HemBal"]
+    assert area_g["linkages"][0]["dest_type"] == "Supplier"
+    assert [l["dest_id"] for l in sup["linkages"]] == [
+        "HARMAC:PILE:DouglasFir", "HARMAC:PILE:HemBal", "HARMAC:PILE:SPF"]
+    assert got == {"harvest_areas_linked": 1, "suppliers_linked": 1}
+    for r in rows:
+        assert tms.check("sce_base", r) == []

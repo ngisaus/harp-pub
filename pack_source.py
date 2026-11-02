@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Zip up the HARP code base, for review or for dropping into the NGIS repo.
 
-    python pack_source.py
+    python pack_source.py            harp_source.zip, for review or the repo
+    python pack_source.py --cloud    harp_cloud_build/, for building the image
 
-Writes harp_source.zip next to itself. Run it from the working folder - the
+Writes next to itself. Run it from the working folder - the
 one holding harp/, tools/ and tests/. Unzip it over the repo and commit, or
 send it as it is.
 
@@ -18,10 +19,20 @@ WHAT DOES NOT
     progress; the spreadsheets, zips and tree maps that sit in the tree but
     are not source; the 2,191 generated files under tools/data.
 
+--cloud
+    The same files, written to a fresh harp_cloud_build/ folder, plus the
+    library wheels in cloud/wheels and the Dockerfile at the folder's root -
+    which is what `gcloud builds submit` expects. The wheels are binary and
+    built per machine, so they go into the build and never into the repo.
+
 Named explicitly rather than by exclusion. A packer that decides what to
 carry by listing what to skip carries whatever it forgot.
 
 VERSION
+    2.3  The build folder gets its own .gcloudignore. Without it Cloud Build
+         applied .gitignore and left out the reference data and the wheels.
+    2.2  --cloud: the build folder for the Cloud Run image. Carries cloud/
+         (the Dockerfile, setup script and notes) in both modes.
     2.1  Carries the built-up areas layer. Without it a fresh checkout
          declares a cleared building site as a harvest and nothing says so.
     2.0  Carries what it is told to rather than skipping what it is told to.
@@ -37,13 +48,17 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import sys
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "harp_source.zip")
+BUILD = os.path.join(HERE, "harp_cloud_build")
 
 # Folders carried whole, subject to the rules below.
-CARRY_DIRS = ("harp", "tools", "tests", "docs", "functions", "terraform")
+CARRY_DIRS = ("harp", "tools", "tests", "docs", "functions", "terraform",
+              "cloud")
 
 # Files at the root worth carrying.
 CARRY_ROOT = ("pyproject.toml", "README.md", "VERSION.md", ".gitignore",
@@ -51,7 +66,7 @@ CARRY_ROOT = ("pyproject.toml", "README.md", "VERSION.md", ".gitignore",
 
 # What a file has to look like to be source.
 CARRY_EXT = {".py", ".yaml", ".yml", ".toml", ".md", ".txt", ".cfg", ".ini",
-             ".json", ".pdf"}
+             ".json", ".pdf", ".ps1"}
 
 # Data files that are part of the code base rather than the client's work:
 # the supplier tables the pipeline reads on every run, the pulp group
@@ -61,7 +76,7 @@ CARRY_EXT = {".py", ".yaml", ".yml", ".toml", ".md", ".txt", ".cfg", ".ini",
 CARRY_NAMES = {"supplier_aliases.csv", "supplier_areas.csv",
                "supplier_locations.csv", "supplier_register.csv",
                "supplier_register_template.csv", "species_groups.csv",
-               "built_up_areas.geojson"}
+               "built_up_areas.geojson", "Dockerfile"}
 
 # Never, wherever they appear.
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".venv", "venv",
@@ -83,7 +98,7 @@ SKIP_PATTERN = re.compile(r"^\d{4}-\d{2}_run-\d+$")      # 2026-07_run-114328
 SKIP_FILES = re.compile(r"^(tree_map_.*\.txt|harp_source\.zip|harp_repo\.zip"
                         r"|~\$.*)$")
 
-__version__ = "2.1"
+__version__ = "2.3"
 
 MAX_BYTES = 5 * 1024 * 1024
 
@@ -101,38 +116,81 @@ def wanted(root: str, name: str) -> bool:
         return False
 
 
-def main():
+def files():
+    """(path, relative name) for everything that is source."""
+    for name in CARRY_ROOT:
+        path = os.path.join(HERE, name)
+        if os.path.isfile(path):
+            yield path, name
+    for top in CARRY_DIRS:
+        base = os.path.join(HERE, top)
+        if not os.path.isdir(base):
+            continue
+        for root, dirs, fs in os.walk(base):
+            dirs[:] = [d for d in dirs
+                       if d not in SKIP_DIRS and not SKIP_PATTERN.match(d)]
+            for f in sorted(fs):
+                if wanted(root, f):
+                    path = os.path.join(root, f)
+                    yield path, os.path.relpath(path, HERE).replace(os.sep, "/")
+
+
+def pack_zip():
     kept, total = 0, 0
     with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as z:
-        for name in CARRY_ROOT:
-            path = os.path.join(HERE, name)
-            if os.path.isfile(path):
-                z.write(path, name)
-                kept += 1
-                total += os.path.getsize(path)
-                print("  " + name)
-        for top in CARRY_DIRS:
-            base = os.path.join(HERE, top)
-            if not os.path.isdir(base):
-                continue
-            for root, dirs, files in os.walk(base):
-                dirs[:] = [d for d in dirs
-                           if d not in SKIP_DIRS and not SKIP_PATTERN.match(d)]
-                for f in sorted(files):
-                    if not wanted(root, f):
-                        continue
-                    path = os.path.join(root, f)
-                    rel = os.path.relpath(path, HERE).replace(os.sep, "/")
-                    z.write(path, rel)
-                    kept += 1
-                    total += os.path.getsize(path)
-                    print("  " + rel)
+        for path, rel in files():
+            z.write(path, rel)
+            kept += 1
+            total += os.path.getsize(path)
+            print("  " + rel)
 
     print("\npack_source {}".format(__version__))
     print("{} file(s), {:.1f} KB of code base".format(kept, total / 1024))
     print("  {}  ({:.1f} KB zipped)".format(OUT, os.path.getsize(OUT) / 1024))
     print("\nUnzip it over the repo, then read `git status` before "
           "committing.")
+
+
+def pack_cloud():
+    wheels = os.path.join(HERE, "cloud", "wheels")
+    found = sorted(f for f in os.listdir(wheels) if f.endswith(".whl")) \
+        if os.path.isdir(wheels) else []
+    if not found:
+        raise SystemExit("No wheels in cloud/wheels - build them first:\n"
+                         "  python -m pip wheel --no-deps -w harp\\cloud\\wheels "
+                         ".\\eudr_clean .\\eudr_geojson .\\bcparcel\n"
+                         "(from the Validator-X folder)")
+    if os.path.isdir(BUILD):
+        shutil.rmtree(BUILD)
+    kept = 0
+    for path, rel in files():
+        dest = os.path.join(BUILD, *rel.split("/"))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy2(path, dest)
+        kept += 1
+    os.makedirs(os.path.join(BUILD, "cloud", "wheels"), exist_ok=True)
+    for f in found:
+        shutil.copy2(os.path.join(wheels, f),
+                     os.path.join(BUILD, "cloud", "wheels", f))
+        print("  wheel  " + f)
+    shutil.copy2(os.path.join(HERE, "cloud", "Dockerfile"),
+                 os.path.join(BUILD, "Dockerfile"))
+    # Without its own .gcloudignore, `gcloud builds submit` applies
+    # .gitignore - which drops the reference CSVs, built_up_areas.geojson,
+    # the schema JSON and the wheels. Everything here is meant to go.
+    with open(os.path.join(BUILD, ".gcloudignore"), "w") as fh:
+        fh.write("# Everything in this folder is the build. Upload all of it.\n"
+                 ".gcloudignore\n")
+
+    print("\npack_source {} --cloud".format(__version__))
+    print("{} file(s) and {} wheel(s) in {}".format(kept, len(found), BUILD))
+
+
+def main():
+    if "--cloud" in sys.argv[1:]:
+        pack_cloud()
+    else:
+        pack_zip()
 
 
 if __name__ == "__main__":
