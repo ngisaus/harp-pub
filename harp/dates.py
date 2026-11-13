@@ -439,8 +439,8 @@ def date_undated(features: list[dict], start: str, end: str, cfg,
     try:
         feats, raw, summary = detection_api.run(
             probe_path, start, end, out_dir,
-            base=api_base or detection_api.DEFAULT_BASE, log=log,
-            max_mb=detection_api.limit_from(cfg))
+            log=log, max_mb=detection_api.limit_from(cfg),
+            service=detection_api.endpoint(cfg, api_base))
     except detection_api.DetectionError as exc:
         # Not a failure of the run. These features keep their geometry and
         # lose only their dates, which they did not have to begin with.

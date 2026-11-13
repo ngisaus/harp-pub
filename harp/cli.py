@@ -304,9 +304,9 @@ def cmd_detect(cfg, args) -> int:
     try:
         feats, raw, summary = detection_api.run(
             union_path, start, end, cfg.paths.outbox,
-            base=args.api or detection_api.DEFAULT_BASE,
-            token=args.token or "", log=_log,
-            max_mb=detection_api.limit_from(cfg))
+            log=_log, max_mb=detection_api.limit_from(cfg),
+            service=detection_api.endpoint(cfg, args.api or "",
+                                           token=args.token or ""))
     except detection_api.DetectionError as exc:
         _log("")
         _log(str(exc))
@@ -317,6 +317,7 @@ def cmd_detect(cfg, args) -> int:
         {"type": "FeatureCollection", "name": "harp_detections",
          "metadata": {"job": summary["job"], "window": [start, end],
                       "raw": os.path.basename(summary["raw"]),
+                      **detection_api.provenance(summary),
                       "features": len(feats)},
          "features": feats})
     _log(f"\n  {detections_path}")
@@ -1579,6 +1580,9 @@ search areas nobody can declare.
                     help="write the month but do not validate or stage it")
     rn.add_argument("--api", metavar="URL",
                     help="the detection service, if not the default")
+    rn.add_argument("--service", choices=("fellwatch", "legacy"),
+                    help="which detection service, if not the config's "
+                         "(fellwatch unless set)")
     rn.add_argument("--limit", type=int, help="stop after N sources")
     rn.set_defaults(fn=cmd_run)
 
@@ -1600,6 +1604,9 @@ search areas nobody can declare.
     dt.add_argument("--api", metavar="URL",
                     help="the detection service, if not the default")
     dt.add_argument("--token", help="bearer token, if the service wants one")
+    dt.add_argument("--service", choices=("fellwatch", "legacy"),
+                    help="which detection service, if not the config's "
+                         "(fellwatch unless set)")
     dt.add_argument("--no-enrich", action="store_true",
                     help="stop after downloading, before the join back")
     dt.set_defaults(fn=cmd_detect)
@@ -1786,6 +1793,10 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     cfg = config.load(args.config)
     _log(f"config: {cfg.label}")
+    if getattr(args, "service", None):
+        # One place, so every caller below - the run, the dating call, the
+        # resume - reads the same choice from the config it is handed.
+        cfg.sources.setdefault("detection", {})["service"] = args.service
     return args.fn(cfg, args)
 
 

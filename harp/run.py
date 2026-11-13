@@ -578,15 +578,17 @@ def _detect_and_join(cfg, month, start, end, harvest, tenure, search, stamp,
     try:
         feats, raw, summary = detection_api.run(
             union_path, start, end, os.path.join(out_dir, "2-detection"),
-            base=api_base or detection_api.DEFAULT_BASE, log=say,
-            max_mb=detection_api.limit_from(cfg))
+            log=say, max_mb=detection_api.limit_from(cfg),
+            service=detection_api.endpoint(cfg, api_base))
     except detection_api.DetectionError as exc:
         first = str(exc).splitlines()[0]
         # An empty return is an answer about coverage or the window. A
         # refusal is a fault. Both stop the run and they are not the same
         # thing, so the lamp and the summary say which.
-        empty = "returned nothing" in first
-        stage_cb("detect", "empty" if empty else "failed", first[:26])
+        kind = getattr(exc, "kind", "fault")
+        empty = kind in ("empty", "outside")
+        stage_cb("detect", "empty" if empty else "failed",
+                 ("outside coverage" if kind == "outside" else first[:26]))
         for k in ("enrich", "write", "validate", "stage"):
             stage_cb(k, "skipped")
         say("")
@@ -595,16 +597,20 @@ def _detect_and_join(cfg, month, start, end, harvest, tenure, search, stamp,
         say("Nothing has been declared for {}. The search areas are written "
             "and can be resubmitted without re-resolving:".format(month))
         say("  harp detect --month {}".format(month))
-        return {"stopped_at": "detection",
-                "why": ("the service returned nothing for this area and "
-                        "window" if empty else first),
+        why = first
+        if kind == "empty":
+            why = "the service returned nothing for this area and window"
+        elif kind == "outside":
+            why = "outside what the detection service holds (HTTP 422)"
+        return {"stopped_at": "detection", "why": why,
                 "merged": []}
 
     det_path = _write(
         "{}/2-detection/returned.geojson".format(out_dir),
         "harp_detections", feats,
         {"job": summary["job"], "window": [start, end],
-         "raw": os.path.basename(summary["raw"])})
+         "raw": os.path.basename(summary["raw"]),
+         **detection_api.provenance(summary)})
     written.extend(list(summary.get("raws") or [summary["raw"]]) + [det_path])
     stage_cb("detect", "done", "{:,}".format(len(feats)))
 
@@ -624,6 +630,7 @@ def _detect_and_join(cfg, month, start, end, harvest, tenure, search, stamp,
         "harp_harvest", merged,
         {"window": [start, end], "features": len(merged),
          "job": summary["job"],
+         **detection_api.provenance(summary),
          "note": ("One month of harvest areas. harp_traceability says how "
                   "each was reached; they are not equally strong.")})
     written.append(month_path)

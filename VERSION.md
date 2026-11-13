@@ -10,6 +10,54 @@ to match the package.
 
 ---
 
+## 0.66.0 — Fellwatch
+
+**Detection now comes from Fellwatch** (`fellwatch-api-183302365043`),
+NGIS's harvest detection API: the same algorithm and DIST source as the
+legacy `harmac-api-test`, served with keys, runs and stated coverage. Legacy
+stays, as `legacy`, for comparison.
+
+- **Choosing.** `sources.detection.service` in every config (`fellwatch`);
+  `--service fellwatch|legacy` on `harp run` and `harp detect`; a picker in
+  the desktop interface, which warns when the key is missing. Every caller -
+  the run, the dating call, the resume - gets its endpoint from
+  `detection_api.endpoint(cfg)`, so none can bypass the choice or the key.
+- **The key.** Read from `FELLWATCH_KEY` on every call, including the
+  dating call. Never in code, config or logs; sent only to Fellwatch's own
+  host, never to a download URL elsewhere. Missing, it stops before anything
+  is sent and says how to set it.
+- **What an answer was built on.** Fellwatch's `runId`, `window` and
+  `coverage` are logged, and kept in the metadata of `returned.geojson`, the
+  month file and `harp detect`'s output as `detection_service`,
+  `detection_run_id`, `detection_window_held`, `detection_coverage`. Each
+  detection carries `detection_run_id` - named apart from HARP's own
+  `run_id`. Window and coverage warnings are printed as NOTE lines.
+- **Repeating an answer.** `sources.detection.run_id` pins a layer build,
+  for an exact repeat or a month older than the current rolling year. A
+  month sent in batches pins every batch after the first to the first's
+  run, so it cannot straddle a rebuild.
+- **Two kinds of nothing.** HTTP 422 (area or dates entirely outside what
+  Fellwatch holds) and an empty file (looked, found nothing) are reported
+  apart; `DetectionError.kind` is `outside`, `empty` or `fault`, and the run
+  summary says which.
+- **Retries.** 429 and 5xx, and a dropped connection, are retried after 15,
+  60, 180 and 600 seconds; a 429's Retry-After is honoured.
+- **Reading.** Fellwatch's CSV carries WKT only (no `geo_json_str`, no
+  `sce_id`); it is read with shapely. Raw responses are named with their
+  service: `detections-raw-fellwatch-*.csv`.
+
+**`tools/compare_detections.py`.** Two detection returns side by side:
+counts, kinds, area, how many of each match the other, how much polygon
+ground they share, and how far matched dates moved. Writes what is only in
+one, and the date shifts, as GeoJSON for QGIS.
+
+**`tools/harp_status.py`** checks Fellwatch's health endpoint, and the legacy
+service as its own line.
+
+**`tests/test_fellwatch.py`.** 22 tests, no network.
+
+---
+
 ## 0.65.0 — Cloud Run
 
 **`harp/cloudrun.py`.** Runs one HARP command as a Cloud Run job with its

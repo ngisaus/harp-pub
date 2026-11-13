@@ -2,7 +2,7 @@
 
 # HARP — Harvest Area Resolution Pipeline
 
-**Version 0.65.0** · 2 November 2026 · see `VERSION.md` for what changed
+**Version 0.66.0** · 13 November 2026 · see `VERSION.md` for what changed
 
 HARP aggregates likely harvest areas associated with timber log and wood chip purchases by Harmac Pacific.
 
@@ -109,10 +109,33 @@ These include:
 - supplier-to-tenure matching: `c2_probe.py`, `ften_candidates.py`, `aliases.py`
 - Washington Forest Practices queries: `fpars_*.py`, `fpa_probe.py`
 - private timber mark investigation: `ptm_*.py`
-- direct detection API testing: `dist_api_test.py`
+- direct detection API testing (legacy service): `dist_api_test.py`
+- comparing two detection returns, e.g. legacy against Fellwatch: `compare_detections.py`
 - qualifying a monthly drop before it is run: `drop_check.py`
 - writing the TraceMark tables from promoted months: `tracemark_export.py`
 - sending them to BigQuery, and reading TraceMark's replies: `tracemark_load.py`
+
+### Detection service
+
+Detection comes from Fellwatch, NGIS's harvest detection API, from 0.66.0.
+The old `harmac-api-test` service is still there as `legacy`, for comparison.
+`sources.detection.service` in the config picks one; `--service` on `harp
+run` and `harp detect` overrides it for one run, and the desktop interface
+has a picker.
+
+Fellwatch needs a key, read from the environment variable `FELLWATCH_KEY`.
+It is never written to code or config. On Windows, once:
+
+    setx FELLWATCH_KEY "<the key>"
+
+then open a new PowerShell window. Every month records the Fellwatch run it
+was built from (`detection_run_id`), so its detections can be fetched again
+exactly by setting `sources.detection.run_id`.
+
+To compare the two services on a month already run:
+
+    harp detect --month 2026-10 --no-enrich --service fellwatch
+    python tools/compare_detections.py <run>\2-detection\returned.geojson data\outbox\detections-<stamp>.geojson
 
 `drop_check.py` answers whether a client's drop is complete, a category at a
 time, before anything is run against it:

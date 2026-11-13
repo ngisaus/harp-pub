@@ -257,6 +257,19 @@ sources:
     lag_months: 2
     # How HARP calls tracemark-eo. Undecided - library or deployed service.
     mode: unset
+    # Which detection service. fellwatch (default) or legacy.
+    #
+    # Fellwatch is NGIS's harvest detection API: the same algorithm and DIST
+    # source as the legacy harmac-api-test, served properly. Its key is read
+    # from the environment variable FELLWATCH_KEY on every call - never put
+    # it here. `--service legacy` on the command line overrides this for one
+    # run, for comparison.
+    service: fellwatch
+    # Pin a Fellwatch layer build (e.g. 2026-11-01-a) to repeat an earlier
+    # answer exactly, or to reach a month older than the current layer's
+    # rolling year. Blank means the latest build. Every answer's run is
+    # recorded in the month's metadata as detection_run_id.
+    run_id: ""
 
   supplier_file:
     accepted: [geojson, shp, gpkg, kml]

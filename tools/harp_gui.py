@@ -104,7 +104,11 @@ class App(tk.Tk):
         self.lag_months = tk.StringVar(value=str(run_stage.LAG_MONTHS))
         self.max_block = tk.StringVar(value="2000")
         self.skip_validate = tk.BooleanVar(value=False)
-        self.api_base = tk.StringVar(value=detection_api.DEFAULT_BASE)
+        # Blank means the chosen service's own address.
+        self.api_base = tk.StringVar(value="")
+        # Filled from the config when it loads; changing it here affects
+        # this session's runs only.
+        self.detect_service = tk.StringVar(value=detection_api.DEFAULT_SERVICE)
         self.library_dir = tk.StringVar(value="")
         self.who = tk.StringVar(value=os.environ.get("USERNAME")
                                 or os.environ.get("USER") or "")
@@ -261,6 +265,14 @@ class App(tk.Tk):
                                                               padx=(24, 0))
         self.validate_note = ttk.Label(r, text="", foreground=WARN)
         self.validate_note.pack(side="left", padx=8)
+        ttk.Label(r, text="detection").pack(side="left", padx=(24, 4))
+        ttk.Combobox(r, textvariable=self.detect_service,
+                     values=list(detection_api.SERVICES), width=10,
+                     state="readonly").pack(side="left")
+        self.service_note = ttk.Label(r, text="", foreground=WARN)
+        self.service_note.pack(side="left", padx=8)
+        self.detect_service.trace_add("write",
+                                      lambda *_a: self._describe_service())
         for v in (self.lag_months, self.to_month,
                   self.to_year):
             v.trace_add("write", lambda *_a: self._describe_window())
@@ -1017,6 +1029,18 @@ class App(tk.Tk):
         self.to_month.set("{:02d}".format(m))
         self.lib_month.set("{}-{:02d}".format(y, m))
 
+    def _describe_service(self):
+        """Say, before a run, whether the chosen service can be called."""
+        name = self.detect_service.get()
+        key_env = (detection_api.SERVICES.get(name) or {}).get("key_env")
+        if key_env and not os.environ.get(key_env, "").strip():
+            text = "{} is not set - Fellwatch will refuse".format(key_env)
+        elif name == "legacy":
+            text = "the old service - for comparison"
+        else:
+            text = ""
+        self.service_note.config(text=text)
+
     def _describe_validate(self):
         """Say what skipping the check costs, at the moment it is ticked."""
         self.validate_note.config(
@@ -1072,6 +1096,7 @@ class App(tk.Tk):
         try:
             self.cfg = config.load(self.config_name.get(), repo_root=root)
             self.cfg_note.config(text=self.cfg.label, foreground=MUTED)
+            self.detect_service.set(detection_api.service_name(self.cfg))
             if not self.library_dir.get():
                 self.library_dir.set(library_stage.settings(self.cfg)["path"])
         except Exception as exc:
@@ -1224,6 +1249,8 @@ class App(tk.Tk):
     def _month(self, folder, month, start, end, max_block, written):
         """One call. The stages, the detection and the staging all happen
         inside run(), which writes them all to the same log."""
+        self.cfg.sources.setdefault("detection", {})["service"] = (
+            self.detect_service.get())
         out = run_stage.run(
             self.cfg, folder, month=month, log=self.log, on_stage=self.lamp,
             register=self.register_file.get().strip(),
