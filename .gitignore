@@ -34,3 +34,11 @@ service-account*.json
 # Cloud build output and per-machine wheels
 harp_cloud_build/
 cloud/wheels/
+
+# Terraform plan files
+cloud/terraform/*.plan
+
+# Client months and run logs: never in git
+harp-library/
+harp-quarantine/
+*.log

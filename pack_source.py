@@ -10,8 +10,7 @@ send it as it is.
 
 WHAT GOES IN
     the harp package with its configs and reference data, tools, tests, docs,
-    functions, terraform, and the files at the root - pyproject, README,
-    VERSION, .gitignore.
+    cloud, and the files at the root - pyproject, README, VERSION, .gitignore.
 
 WHAT DOES NOT
     .git, caches and build output; the data folders, the library and the
@@ -29,6 +28,12 @@ Named explicitly rather than by exclusion. A packer that decides what to
 carry by listing what to skip carries whatever it forgot.
 
 VERSION
+    2.5  Carries the Terraform in cloud/terraform (.tf, .tfvars, .backend and
+         the provider lock file); never the .terraform folder Terraform keeps
+         beside it.
+    2.4  No longer carries functions/ and terraform/, removed in HARP 0.67.0:
+         an August Cloud Function shim and placeholder notes, both superseded
+         by the Cloud Run job in cloud/ and used by nothing.
     2.3  The build folder gets its own .gcloudignore. Without it Cloud Build
          applied .gitignore and left out the reference data and the wheels.
     2.2  --cloud: the build folder for the Cloud Run image. Carries cloud/
@@ -57,8 +62,7 @@ OUT = os.path.join(HERE, "harp_source.zip")
 BUILD = os.path.join(HERE, "harp_cloud_build")
 
 # Folders carried whole, subject to the rules below.
-CARRY_DIRS = ("harp", "tools", "tests", "docs", "functions", "terraform",
-              "cloud")
+CARRY_DIRS = ("harp", "tools", "tests", "docs", "cloud")
 
 # Files at the root worth carrying.
 CARRY_ROOT = ("pyproject.toml", "README.md", "VERSION.md", ".gitignore",
@@ -66,7 +70,7 @@ CARRY_ROOT = ("pyproject.toml", "README.md", "VERSION.md", ".gitignore",
 
 # What a file has to look like to be source.
 CARRY_EXT = {".py", ".yaml", ".yml", ".toml", ".md", ".txt", ".cfg", ".ini",
-             ".json", ".pdf", ".ps1"}
+             ".json", ".pdf", ".ps1", ".tf", ".tfvars", ".backend", ".hcl"}
 
 # Data files that are part of the code base rather than the client's work:
 # the supplier tables the pipeline reads on every run, the pulp group
@@ -79,7 +83,7 @@ CARRY_NAMES = {"supplier_aliases.csv", "supplier_areas.csv",
                "built_up_areas.geojson", "Dockerfile"}
 
 # Never, wherever they appear.
-SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", ".venv", "venv",
+SKIP_DIRS = {".git", ".terraform", "__pycache__", ".pytest_cache", ".venv", "venv",
              "node_modules", "harp.egg-info", ".idea", ".vscode",
              # the working data and the months themselves
              "data", "harp-library", "harp-quarantine", "_replaced",
@@ -98,7 +102,7 @@ SKIP_PATTERN = re.compile(r"^\d{4}-\d{2}_run-\d+$")      # 2026-07_run-114328
 SKIP_FILES = re.compile(r"^(tree_map_.*\.txt|harp_source\.zip|harp_repo\.zip"
                         r"|~\$.*)$")
 
-__version__ = "2.3"
+__version__ = "2.5"
 
 MAX_BYTES = 5 * 1024 * 1024
 

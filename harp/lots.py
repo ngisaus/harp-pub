@@ -159,10 +159,57 @@ class Walk:
 
 # ─────────────────────────────── reading ───────────────────────────────────
 
-def read_lots(path: str, log=print) -> list[Lot]:
-    """A production lot list. Weight is finished pulp, in kilograms."""
+MONTH_NAMES = ("january", "february", "march", "april", "may", "june",
+               "july", "august", "september", "october", "november",
+               "december")
+
+
+def lot_sheet(path: str, month: str = ""):
+    """Which sheet of a lot list holds `month`'s lots (YYYY-MM).
+
+    A lot list used to be one month per workbook. October 2026 arrived as
+    "January to Oct 2026 Lot List.xlsx", one tab per month, and the first
+    tab was read as October: January's lots were exported as October's and
+    October's own were never seen. A one-sheet workbook is read as it is. A
+    workbook of several is read at the tab named for the month ("Oct",
+    "October", "2026-10"), and refused if none is, rather than guessed at.
+    Without a month, one is taken from the path (the drop folder carries it).
+    """
+    import openpyxl
+    try:
+        wb = openpyxl.load_workbook(path, read_only=True)
+        names = list(wb.sheetnames)
+        wb.close()
+    except Exception:                                   # noqa: BLE001
+        return 0
+    if len(names) <= 1:
+        return 0
+    if not month:
+        hit = re.findall(r"(20\d\d)[-_]?(0[1-9]|1[0-2])", path.replace("\\", "/"))
+        if hit:
+            month = "{}-{}".format(*hit[-1])
+    if not re.match(r"^\d{4}-\d{2}$", month or ""):
+        raise RuntimeError(
+            "{} has {} sheets ({}) and no month to choose one by".format(
+                os.path.basename(path), len(names), ", ".join(names)))
+    name = MONTH_NAMES[int(month[5:7]) - 1]
+    for n in names:
+        low = n.strip().lower()
+        if low.startswith(name[:3]) and name.startswith(low.split()[0][:len(name)]) \
+                or month in low:
+            return n
+    raise RuntimeError(
+        "{} has a sheet per month ({}) but none for {}".format(
+            os.path.basename(path), ", ".join(names), month))
+
+
+def read_lots(path: str, log=print, month: str = "") -> list[Lot]:
+    """A production lot list. Weight is finished pulp, in kilograms.
+
+    `month` picks the tab of a workbook that holds several (`lot_sheet`)."""
     import pandas as pd
-    d = pd.read_excel(path)
+    sheet = lot_sheet(path, month)
+    d = pd.read_excel(path, sheet_name=sheet)
     d = d.drop(columns=[c for c in d.columns
                         if str(c).strip() == "" or str(c).startswith("[#")],
                errors="ignore")
@@ -412,6 +459,37 @@ def _check_package(feats: list, cfg, log=print) -> dict:
             "checked": True, "passes": out.get("passes"),
             "required": out.get("required", 0),
             "recommended": out.get("recommended", 0)}
+
+
+def _flag_dated_after(feats: list, finished, log=print) -> int:
+    """Mark declared plots whose stated harvest began after the lot finished.
+
+    A plot cut after a lot was made cannot be in it. Declared plots are read
+    from neighbouring months and were not checked against the lot's window
+    (DEMO-001, 15 October 2026: two plots stated 8 September in a lot made
+    20-21 August). Flagged, not dropped - the producer's stated date may be
+    the thing that is wrong, and a person decides.
+    """
+    try:
+        cutoff = finished.date().isoformat()
+    except AttributeError:
+        cutoff = str(finished or "")[:10]
+    if not cutoff:
+        return 0
+    n = 0
+    for f in feats:
+        p = f.get("properties") or {}
+        if p.get("harp_tier") != "P1d":
+            continue
+        start = str(p.get("HarvestStartDate") or "")[:10]
+        if start and start > cutoff:
+            p["harp_lot_flag"] = ("declared harvest starts {}, after the lot "
+                                  "finished {}".format(start, cutoff))
+            n += 1
+    if n:
+        log("  {:,} declared plot(s) state a harvest that began after the lot "
+            "finished - flagged for review (harp_lot_flag)".format(n))
+    return n
 
 
 def _drop_inside_declared(feats: list, log=print) -> list:
@@ -1168,6 +1246,8 @@ def pull_geometry(walks: list, cfg, root: str = "",
         # the areas whose mix is closest to the lot's lead the file.
         feats.sort(key=lambda g: -(g["properties"].get(
             "harp_lot_species_match") or -1))
+        dated_after = _flag_dated_after(
+            feats, max(w.lot.latest for w in batches), log=log)
         feats = _drop_inside_declared(feats, log=log)
         feats = _one_block_once(feats, log=log)
         if not feats:
@@ -1223,6 +1303,7 @@ def pull_geometry(walks: list, cfg, root: str = "",
                  "suppliers": len(lot_suppliers),
                  "loads": sum(len(w.deliveries) for w in batches),
                  "features": len(feats),
+                 "dated_after_lot": dated_after,
                  "note": ("every harvest area that could have entered through "
                           "a delivery in this lot's walkback window. The chips "
                           "were mixed before use, so which of these fed this "

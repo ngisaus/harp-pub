@@ -181,6 +181,8 @@ class Row:
     files: list = field(default_factory=list)
     note: str = ""
     why: str = ""
+    rows: int = 0           # records across the category's files
+    summary: str = ""       # one plain line for the upload screen
 
 
 def submission(folder: str) -> str:
@@ -382,6 +384,86 @@ def _file_list(items: dict, rows: list, extras: list) -> list:
     return sorted(out, key=lambda f: (WORST.index(f["state"]) * -1, f["file"]))
 
 
+def _summary(label: str, state: str, n: int, records: int, note: str) -> str:
+    """One category in a line a client can read without the legend."""
+    if not n:
+        return "{}: {}".format(label, note or "not in this drop")
+    found = "{} file{}".format(n, "" if n == 1 else "s")
+    if records:
+        found += ", {:,} record{}".format(records, "" if records == 1 else "s")
+    line = "{}: found, {}".format(label, found)
+    return line + (" - " + note if note and state != GREEN else "")
+
+
+def _month_check(month: str, items: dict) -> dict:
+    """Which months the delivery record's loads fall in, against the folder.
+
+    Read through the same reader the walkback uses, so a date the run would
+    read is the date judged here. Says nothing - rather than guessing - when
+    there is no month to compare with or no dated delivery record.
+    """
+    out = {"month": month, "content_months": {}, "state": "", "note": ""}
+    paths = [getattr(it, "path", "") for it in
+             (items.get("delivery_record") or [])]
+    if not month or not paths:
+        return out
+    from collections import Counter
+    from harp import lots
+    seen: Counter = Counter()
+    for path in paths:
+        try:
+            for r in lots.read_deliveries(path, log=lambda *_a: None):
+                when = r.get("when")
+                if when is not None:
+                    seen[when.strftime("%Y-%m")] += 1
+        except Exception:
+            continue
+    if not seen:
+        return out
+    total = sum(seen.values())
+    out["content_months"] = dict(sorted(seen.items()))
+    share = seen.get(month, 0) / total
+    if not seen.get(month):
+        out["state"] = RED
+        out["note"] = ("the delivery record is for {}, not {} - check the "
+                       "month chosen".format(" and ".join(sorted(seen)),
+                                             month))
+    elif share < 0.5:
+        out["state"] = AMBER
+        out["note"] = ("only {:.0f}% of the loads in the delivery record are "
+                       "dated {}".format(100 * share, month))
+    else:
+        out["state"] = GREEN
+        out["note"] = "{:.0f}% of {:,} loads dated {}".format(
+            100 * share, total, month)
+    return out
+
+
+def _readiness(rows: list, blockers: list, readable: int,
+               backfill: bool) -> tuple:
+    """Whether the month can go forward, as a word and a sentence.
+
+        ready       every monthly category green
+        usable      nothing missing that stops a run, but something short:
+                    it can run, and will come out thinner
+        not ready   something the run cannot do without
+    """
+    if backfill:
+        return "not ready", ("declarations only - nothing was submitted for "
+                             "this month")
+    if not readable:
+        return "not ready", "nothing in this drop could be read"
+    red = [b for b in blockers if b["state"] == RED]
+    amber = [b for b in blockers if b["state"] == AMBER]
+    if red:
+        return "not ready", "cannot run: " + "; ".join(
+            "{} - {}".format(b["label"], b["why"]) for b in red)
+    if amber:
+        return "usable", "can run, but short: " + "; ".join(
+            b["label"] for b in amber)
+    return "ready", "everything expected is here"
+
+
 def check(folder: str, peers: dict | None = None, ocr: bool = True) -> dict:
     """One drop, qualified.
 
@@ -412,9 +494,11 @@ def check(folder: str, peers: dict | None = None, ocr: bool = True) -> dict:
                     state = AMBER
                     note = ("{} here, against {:.0f} in a typical month - "
                             "should there be more?".format(n, med))
+        records = sum(getattr(it, "rows", 0) or 0 for it in found)
         rows.append(Row(key=key, label=label, state=state, count=n,
                         audience=audience(key), files=names, note=note,
-                        why=why))
+                        why=why, rows=records,
+                        summary=_summary(label, state, n, records, note)))
 
     # Everything the ten categories did not claim. Two things end up here and
     # both would otherwise be counted nowhere at all, which is worse than a
@@ -476,8 +560,24 @@ def check(folder: str, peers: dict | None = None, ocr: bool = True) -> dict:
                  "why": r.note or r.why}
                 for r in rows
                 if r.audience == "month" and r.state in (RED, AMBER)]
+
+    # Whether the files are for the month they were submitted under. The
+    # folder's month is a label somebody typed; the delivery record's dates
+    # are what the run will actually declare. A drop filed under the wrong
+    # month is red, because running it names one month and fills it with
+    # another - the run itself stops on the same test, but an upload screen
+    # should say so before anyone presses Submit.
+    month_check = _month_check(month_of(folder), items)
+    if month_check.get("state") == RED and not backfill:
+        blockers.insert(0, {"category": "month", "label": "Month",
+                            "state": RED, "why": month_check["note"]})
+        overall = RED
+    readiness, verdict = _readiness(rows, blockers, readable, backfill)
     return {
         "month": month_of(folder),
+        "readiness": readiness,
+        "verdict": verdict,
+        "month_check": month_check,
         "folder": folder,
         "checked": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "overall": overall,
@@ -535,6 +635,9 @@ def report(result: dict, colour: bool = True, verbose: bool = False,
     out.append(paint(head, result["overall"]))
     if result.get("note"):
         out.append("  " + result["note"])
+    mc = result.get("month_check") or {}
+    if mc.get("note"):
+        out.append("  month: " + paint(mc["note"], mc["state"] or GREY))
     out.append("-" * 72)
     for c in result["categories"]:
         if not show_all and c.get("audience", "month") != "month":
@@ -569,6 +672,9 @@ def report(result: dict, colour: bool = True, verbose: bool = False,
     else:
         out.append("  not accepted - {}".format(
             ", ".join(b["label"] for b in result["blockers"])))
+    if result.get("verdict"):
+        out.append("  {}: {}".format(result.get("readiness", ""),
+                                     result["verdict"]))
     return "\n".join(out)
 
 

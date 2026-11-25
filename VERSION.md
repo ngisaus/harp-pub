@@ -5,8 +5,180 @@ what changed and why; it does not assert a version of its own, because a third
 place to update is a third place to forget.
 
 Documents version separately. `docs/HARP_Design_v1_9_0.md` and
-`docs/Harmac_Pacific_Decisions_Log_v1_16.md` carry their own numbers and are not expected
+`docs/Harmac_Pacific_Decisions_Log_v1_19.md` carry their own numbers and are not expected
 to match the package.
+
+---
+
+## 0.68.0 — A rerun changes only what changed
+
+October was rerun on 25 November with the files Harmac had added to
+SharePoint without saying (Mosaic's boom declarations, four shipment
+advices). The DEV plan wanted 1,969 new harvest areas and listed 1,597 as
+gone, against some 39 and 23 expected, and the four new shipments matched no
+lot. Four causes, all fixed:
+
+- **A lot list with a tab per month is read at the month's tab.**
+  `January to Oct 2026 Lot List.xlsx` has one sheet per month; the reader
+  took the first, so October's lots were January's - 61 of them, loaded to
+  DEV, TEST and PRD as `HANJ-167:2026-10` and so on - and October's own,
+  HAN-268, HANK-102, HANK-103 and SAMW-36 among them, were never read.
+  `lots.lot_sheet` picks the tab named for the month ("Oct", "October",
+  "2026-10"), taking the month from the drop folder when not given, and
+  refuses a workbook of several tabs with none for the month rather than
+  guess. A one-sheet list is read as before. The export's dispositions read
+  the same tab.
+- **Only what fails validation is cleaned.** Six features failed (dangling
+  vertices, a sliver) and the whole month went to the cleaner: multipart
+  outlines split (2,451 features became 2,927), small polygons turned to
+  points, vertices stripped. Only 923 of the first run's 2,434 areas came
+  through unchanged, and a changed outline is a new entity to TraceMark.
+  `library.cycle` now cleans the failing features and leaves every other
+  exactly as it was; a finding that names no feature still cleans the whole
+  month, and says so, and lot packages (`always_clean`) are cleaned whole.
+- **An outline exported before keeps its id.** Repeated place names are
+  numbered in order, so taking the 23 detections Mosaic's declarations
+  replaced out of the month renumbered 339 identical areas after them
+  (`EU4371-0003` became `-0002`), and the id is built from the place name.
+  The export now records the id every outline went out under
+  (`data/tracemark/entity-ids.json`, only ever added to, written after a
+  clean export) and reuses it. **Seed it before rerunning a loaded month:**
+  export once from the library as TraceMark holds it.
+- **A new scan does not rename a destination.** The consignee's name was
+  taken from the longest advice; October's Hankuk scans read "MEG." for
+  "MFG," and were a character longer, so the destination was renamed and
+  HANK-100 and HANK-101, already sent, changed and were held. Now: typed
+  advices first, then the name most advices give, then the earliest shipped.
+- 312 tests pass.
+
+## 0.67.4 — A permit list across several states is read
+
+- **A workbook's permit column needs a quarter Washington numbers, not a
+  half.** With 0.67.3 Alta's FP notifications stopped being taken for the
+  register but were then not recognised at all: more of its rows are Oregon
+  notification numbers than Washington permits (16 of the first 50), and the
+  test asked for half. The exact header (`FPA #`, `Permit`...) is what keeps
+  other files out - a BC `CUT_PERMIT` column still is not a declaration -
+  so a quarter, and at least three, is enough. Alta's file now gives 56
+  Washington permits; its Oregon and Idaho numbers are not read, and its
+  Quinault reservation permits are left out at the Washington filter.
+- 300 tests pass.
+
+## 0.67.3 — A permit list is not the register
+
+- **The supplier register needs our `Code` column.** October's late files
+  included Alta's FP notifications (Date, Supplier, State, FPA #). Its
+  Supplier column matched the register's signature, so the drop check sorted
+  it as the supplier register - and a run would have used it in place of
+  ours: search areas for its 70 names instead of every supplier who
+  delivered, with nothing to say so. Its Washington permits were never read
+  as declarations either. The register now needs `Supplier` and `Code`, which
+  ours has and a client's list does not; the file falls through to the
+  declaration reader and its Washington permits are read (Oregon and Idaho
+  numbers are not Washington permits and are left out, as before). The same
+  failure as January's log marks file, by a different column.
+- **The rerun note in the configs is corrected.** It said January-October
+  were built from Fellwatch run `2026-11-10-c`. They were built with the
+  legacy service, so a rerun of one of those months uses `--service legacy`;
+  pinning a Fellwatch run would change their harvest areas.
+- **`.gitignore`** keeps `harp-library/`, `harp-quarantine/` and logs out of
+  git: client months had been committed.
+- 299 tests pass.
+
+## 0.67.2 — Terraform for Harmac's TraceMark projects
+
+No change to the pipeline. Deployment only.
+
+- **`cloud/terraform/`**: HARP's job, bucket, image store, service account,
+  Fellwatch key secret and access in a TraceMark project, starting with
+  `ngis-harmac-tms-dev-uswe1` (`tfvars/dev.tfvars`). Google provider 7.x;
+  state in its own bucket. The job is created once an image exists
+  (`image_tag`). APIs are never switched off by a destroy, and the state
+  bucket cannot be destroyed by Terraform. The one change outside HARP's own
+  resources is a grant on TraceMark's `tracemark_integration` dataset
+  (BigQuery Data Editor) so the job can load it, plus BigQuery Job User.
+- **`setup.ps1 -Step key`** puts the Fellwatch key into Secret Manager: typed,
+  checked that it looks like a key, through a temporary file deleted at once.
+  The job reads it as `FELLWATCH_KEY`. `setup` and `job` stay for the first
+  prototype in `ngis-tracemark-eo-dev` until it is retired.
+- **`pack_source.py` 2.5** carries the Terraform files (never `.terraform/`),
+  and reports its own version correctly (it said 2.3 since 2.4).
+
+## 0.67.1 — Headerless boom files; Fellwatch 0.9.1
+
+- **Boom files without their header row are read.** The boom scale export
+  (boom number, scale date, mark, one row per log) usually arrives with its
+  header. Three of October's arrived without one and were fixed by hand. A
+  file in exactly that shape - 43 columns, a scale date sixth, a mark fourth,
+  no column names - is now read with the standard layout
+  (`log_deliveries.BOOM_LAYOUT`), the run log says so, and the drop check
+  notes it and suggests asking the supplier to keep the header. Anything that
+  merely resembles it stays unknown and is reported, as before.
+- **Dates are read in the order the file writes them.** A slashed date with
+  both parts twelve or under is ambiguous. The reader assumed day-first,
+  which is right for some exports and wrong for the boom export, which writes
+  month-first (`03/24/2026`): a log scaled on 5 October (`10/05/2026`) was
+  filed under 10 May, and set aside as outside the month. Each file's order is
+  now settled by any date in it with a part over twelve, and applied to all
+  its dates. Files that never say keep the old day-first reading. October's
+  log rows set aside as "outside the month" may have included some of these;
+  worth checking when October is rerun.
+- **Fellwatch 0.9.1.** Blocks under 4 ha come back as polygons from run
+  `2026-11-23-a`. New optional `sources.detection.small_as` (`shape` or
+  `point`) is sent as `smallAs`; blank takes Fellwatch's default; anything
+  else is refused before sending. The configs and README say to pin a
+  rerun of a month already loaded into TraceMark to the run it was built
+  from (`2026-11-10-c` for January-October), so its small blocks keep the
+  outline TraceMark already holds.
+- **Tests:** 297 pass (7 new).
+
+---
+
+## 0.67.0 — Local fixes before the move
+
+Everything that could be finished without a deployment. Decided 19 November
+2026; see the decisions log.
+
+- **The right run is picked.** Run folders were named by time of day alone
+  (`2026-10_run-095502`), so a 14:00 run on the 12th sorted after a 09:55 run
+  on the 13th, and anything taking "the latest" by name - `harp detect
+  --month`, `enrich`, the month file, the desktop window - could pick the
+  older run. New folders carry the date (`2026-10_run-20261119-100000`);
+  `run.latest_run` orders by when a run started (its `status.json`, then a
+  dated name, then when its files were written), month first. Every caller
+  uses it. Quarantine folders take the full stamp too.
+- **Progress a person can watch.** Every run writes `status.json` in its
+  folder and rewrites it as each stage moves: month, state (running, done,
+  stopped, failed, needs attention), the current stage, a one-line message in
+  words, and each stage's state and time. Closed at the end however the run
+  ends, including by an exception. The admin console and user portal will
+  read it; it is useful in the folder today.
+- **`tracemark replies` reads what TraceMark has.** It asked for
+  `production_batch_reply` and `data_ingestion_reply`, which the Postgres
+  platform does not have (404). It now reads `data_ingestion_job`, `_error`,
+  `_output` and `_duplicate`, forward on the first of `modified_at`,
+  `updated_at` or `created_at`, and reports a missing table rather than
+  failing.
+- **All geometry is cleaned.** The registry exemption in `validate.py` is
+  removed. The monthly cycle already cleaned everything; this was the last
+  place the old rule survived (reversed 19 November).
+- **Declared plots dated after their lot are flagged.** A producer-declared
+  plot whose stated harvest began after the lot finished carries
+  `harp_lot_flag`, the lot package's metadata counts them
+  (`dated_after_lot`), and the log says so. Flagged, not dropped.
+- **The drop check is an upload checklist.** Each category gets a plain line
+  (`summary`, with a record count); the month gets a `readiness` - ready,
+  usable (can run, comes out thinner) or not ready - and a `verdict`
+  sentence; and a `month_check` compares the folder's month with the dates
+  of the delivery record's loads. Files for another month are a red blocker.
+- **Removed:** `functions/` (an August Cloud Function shim) and `terraform/`
+  (placeholder notes). Nothing imported, built or tested them; the Cloud Run
+  job in `cloud/` superseded both. `pack_source.py` 2.4 no longer carries
+  them.
+- **`tests/test_runs_and_checks.py`.** 20 tests. 290 pass.
+
+Not in this version: recognising log files that arrive without a header row
+(needs one of October's originals to copy the pattern from).
 
 ---
 

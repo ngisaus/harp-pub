@@ -113,6 +113,49 @@ SCALE_SPECIES = {
 # This is the shape a scale return arrives in.
 SECTION_HEADS = ("BOOM_HEADER", "LOGS", "SAMPLE_LOGS", "HEADER", "DETAIL")
 
+# The boom scale export some suppliers send - one row per log, a boom number
+# first, the scale date sixth, the mark fourth. Usually it arrives with this
+# header row. Three of October 2026's files arrived without it, were not
+# recognised, and were fixed by hand; a file in this exact shape is now read
+# as though the header were there. The last column is unnamed in the export.
+BOOM_LAYOUT = (
+    "boom_no", "scaler_no", "scale_stn", "hmark", "setting", "scldate",
+    "load_no", "loadslip", "vendor", "operation", "truck", "yarder", "loader",
+    "pro1", "company", "log_no", "tag_no", "tim_mk", "nmv", "sort_cat", "sp",
+    "gr", "len", "td", "bd", "vol", "scrgr", "gl", "gd", "lded", "dded",
+    "fbmlen", "fbmdia", "fbmvol", "netvol", "grsvol", "gl2", "gd2", "lded2",
+    "dded2", "netvol2", "grsvol2", "extra")
+
+
+def _headerless_boom(row) -> bool:
+    """Is this first row a log from a boom export that lost its header?
+
+    Strict on purpose: the exact width, a date where the scale date goes, a
+    mark where the mark goes, and nothing that looks like a column name. A
+    file that merely resembles it stays unknown and is reported, as before.
+    """
+    if not row or len(row) != len(BOOM_LAYOUT):
+        return False
+    cells = [str(c).strip() for c in row]
+    if any(c.lower() in BOOM_LAYOUT for c in cells):
+        return False
+    return bool(re.match(r"^\d{1,2}/\d{1,2}/\d{4}$", cells[5])
+                and MARK.match(cells[3].upper()) and cells[0])
+
+
+def headerless(path: str) -> bool:
+    """Whether a file is a boom export without its header row."""
+    if not str(path).lower().endswith((".csv", ".txt")):
+        return False
+    try:
+        with open(path, encoding="utf-8-sig", newline="") as fh:
+            for row in csv.reader(fh):
+                if row:
+                    return _headerless_boom(row)
+    except (OSError, UnicodeDecodeError):
+        return False
+    return False
+
 MARK = re.compile(r"^[A-Z0-9][A-Z0-9/'\-]{2,11}$")
 
 
@@ -180,6 +223,9 @@ def _headers(path: str):
                 break
             if not row:
                 continue
+            if i == 0 and _headerless_boom(row):
+                yield list(BOOM_LAYOUT)
+                return
             if i == 0 or str(row[0]).strip().upper() in SECTION_HEADS:
                 yield row
 
@@ -210,6 +256,13 @@ def _rows(path: str):
 
     with open(path, encoding="utf-8-sig", newline="") as fh:
         raw = list(csv.reader(fh))
+    first_row = next((r for r in raw if r), None)
+    if first_row is not None and _headerless_boom(first_row):
+        header = list(BOOM_LAYOUT)
+        for row in raw:
+            if row:
+                yield header, row
+        return
     heads, plain = {}, None
     for row in raw:
         if not row:
@@ -259,7 +312,11 @@ def read(paths, month: str = "", log=print) -> tuple:
         # is dated by its own boom - looked up by name, not carried from the
         # last header read, so a file with several booms arriving on
         # different days files each log where it belongs.
-        arrivals_by_boom = _boom_dates(rows_here)
+        if headerless(path):
+            log("  {}: no header row - read as the boom scale export".format(
+                os.path.basename(path)))
+        order = _date_order(rows_here)
+        arrivals_by_boom = _boom_dates(rows_here, order)
         yards_by_boom = _boom_locations(rows_here)
         current_date, current_loc = "", ""
         for header, row in rows_here:
@@ -276,7 +333,7 @@ def read(paths, month: str = "", log=print) -> tuple:
             idate = _column(header, "date")
 
             if first != "LOGS" and idate is not None and idate < len(row):
-                d = _iso(row[idate])
+                d = _iso(row[idate], order)
                 if d:
                     current_date = d
             if im is None or im >= len(row):
@@ -393,7 +450,36 @@ def read(paths, month: str = "", log=print) -> tuple:
                       "outside_month": outside}
 
 
-def _boom_dates(rows) -> dict:
+def _date_order(rows) -> str:
+    """Whether a file writes its dates day-first or month-first.
+
+    A slashed date with both parts twelve or under cannot tell you on its
+    own: 10/05/2026 is 10 May or 5 October. One file is one system and writes
+    them one way, so any date in it with a part over twelve settles all the
+    others. The boom scale export is month-first (03/24/2026); read one date
+    at a time, its first twelve days of every month were taken day-first and
+    filed under the wrong month. Returns "dmy", "mdy", or "" when nothing in
+    the file decides it.
+    """
+    for header, row in rows:
+        cols = [i for i, h in enumerate(header or [])
+                if "date" in _norm(h)]
+        for i in cols:
+            if i >= len(row):
+                continue
+            m = re.match(r"^\s*(\d{1,2})[-/](\d{1,2})[-/]\d{4}",
+                         str(row[i] or ""))
+            if not m:
+                continue
+            a, b = int(m.group(1)), int(m.group(2))
+            if a > 12:
+                return "dmy"
+            if b > 12:
+                return "mdy"
+    return ""
+
+
+def _boom_dates(rows, order: str = "") -> dict:
     """Each boom's arrival date, from its header row in a scale return.
 
     The boom's arrival, not its creation. A boom is assembled in the water
@@ -407,7 +493,8 @@ def _boom_dates(rows) -> dict:
             continue
         d = dict(zip(header, row))
         name = str(d.get("BOOM_NAME") or "").strip()
-        when = _iso(d.get("Arrival_Date")) or _iso(d.get("BOOM_CREATE_DATE"))
+        when = (_iso(d.get("Arrival_Date"), order)
+                or _iso(d.get("BOOM_CREATE_DATE"), order))
         if name and when:
             out[name] = when
     return out
@@ -491,8 +578,12 @@ def species_mix(shares: dict) -> tuple:
             unknown)
 
 
-def _iso(v) -> str:
-    """A date as YYYY-MM-DD, from whatever it was written as."""
+def _iso(v, order: str = "") -> str:
+    """A date as YYYY-MM-DD, from whatever it was written as.
+
+    `order` ("dmy" or "mdy", from `_date_order`) settles a slashed date whose
+    parts are both twelve or under. Without it, day-first is assumed.
+    """
     s = str(v or "").strip()
     if not s:
         return ""
@@ -506,7 +597,12 @@ def _iso(v) -> str:
         # because these come from Canadian and European systems, and where it
         # matters the value above twelve settles it.
         a, b = int(m.group(1)), int(m.group(2))
-        day, mon = (a, b) if a > 12 else (b, a) if b > 12 else (a, b)
+        if a > 12:
+            day, mon = a, b
+        elif b > 12 or order == "mdy":
+            day, mon = b, a
+        else:
+            day, mon = a, b
         return "{}-{:02d}-{:02d}".format(m.group(3), mon, day)
     try:
         import pandas as pd

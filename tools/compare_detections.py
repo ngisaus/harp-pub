@@ -11,7 +11,7 @@ nearly identical. This says how nearly, and writes what differs for QGIS.
 October 2026, for example:
 
     python tools/compare_detections.py ^
-      data\\outbox\\2026-10_run-20261113-095502-b8a5eb\\2-detection\\returned.geojson ^
+      data\\outbox\\2026-10_run-095502\\2-detection\\returned.geojson ^
       data\\outbox\\detections-<stamp>.geojson
 
 WHAT IT REPORTS

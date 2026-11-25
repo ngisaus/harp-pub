@@ -1,4 +1,4 @@
-"""Write the exported TraceMark tables to BigQuery, and read TraceMark's replies.
+"""Write the exported TraceMark tables to BigQuery, and read what TraceMark did with them.
 
     python tools/tracemark_load.py plan
     python tools/tracemark_load.py load            # a plan; nothing written

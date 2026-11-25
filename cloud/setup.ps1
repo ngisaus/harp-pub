@@ -1,4 +1,15 @@
-# HARP on Cloud Run - one-time setup of a project, then build and deploy.
+# HARP on Cloud Run - build, migrate and the Fellwatch key.
+#
+# In Harmac's TraceMark projects the resources, job and access come from
+# Terraform (cloud/terraform, README). This script does what Terraform should
+# not: build the image, copy the laptop's data up, add the key.
+#
+#   .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step key
+#   .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step build
+#   .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step migrate
+#
+# `setup` and `job` built the first prototype in ngis-tracemark-eo-dev,
+# before Terraform; they go when that prototype is retired.
 #
 #   .\cloud\setup.ps1 -Project ngis-tracemark-eo-dev -Step setup
 #   .\cloud\setup.ps1 -Project ngis-tracemark-eo-dev -Step build
@@ -17,7 +28,7 @@
 param(
     [Parameter(Mandatory = $true)] [string] $Project,
     [Parameter(Mandatory = $true)]
-    [ValidateSet("setup", "build", "job", "migrate", "promote")] [string] $Step,
+    [ValidateSet("setup", "build", "job", "migrate", "promote", "key")] [string] $Step,
     [string] $Region = "us-west1",
     [string] $Tag = "",
     [string] $From = "",
@@ -85,6 +96,27 @@ switch ($Step) {
         Write-Host "Done. Send James the service account: $Sa" -ForegroundColor Green
         Write-Host "It needs, on the TraceMark project it loads: bigquery.dataEditor on"
         Write-Host "tracemark_integration and bigquery.jobUser. And Earth Engine access."
+    }
+
+    "key" {
+        # The Fellwatch key into Secret Manager, as a new version of
+        # fellwatch-key (Terraform makes the secret, never its value). Typed,
+        # not pasted from the clipboard: a clipboard once stored a copied
+        # command instead of a key. The temporary file is deleted at once.
+        $sec = Read-Host "Fellwatch key for HARP" -AsSecureString
+        $plain = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+            [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+        if (-not $plain.StartsWith("fw_")) { throw "That does not look like a Fellwatch key (they start fw_). Nothing stored." }
+        $tmp = New-TemporaryFile
+        try {
+            [IO.File]::WriteAllText($tmp.FullName, $plain)
+            Run "gcloud secrets versions add fellwatch-key --data-file=`"$($tmp.FullName)`" --project $Project" -NoSkip
+        } finally {
+            Remove-Item $tmp.FullName -Force
+            $plain = $null
+        }
+        Write-Host ""
+        Write-Host "Stored. The job reads the latest version as FELLWATCH_KEY." -ForegroundColor Green
     }
 
     "build" {

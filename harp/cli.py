@@ -174,9 +174,10 @@ def cmd_package(cfg, args) -> int:
 
 
 def _latest(pattern: str) -> str:
+    """The latest file matching a pattern. Run folders are ordered by when
+    the run started, not by name - see `run.latest_run`."""
     import glob as _glob
-    hits = sorted(_glob.glob(pattern))
-    return hits[-1] if hits else ""
+    return run_stage.latest_run(_glob.glob(pattern))
 
 
 def cmd_union(cfg, args) -> int:
@@ -442,14 +443,11 @@ def _month_file(cfg, args) -> str:
                                "harvest-{}.geojson".format(args.month))
         if os.path.isfile(shelved):
             return shelved
-        hits = sorted(glob.glob(
-            "{}/{}_run-*/3-month/harvest-{}.geojson".format(
-                cfg.paths.outbox, args.month, args.month)))
-        if hits:
-            return hits[-1]
-    hits = sorted(glob.glob("{}/*/3-month/harvest-*.geojson".format(
-        cfg.paths.outbox)))
-    return hits[-1] if hits else ""
+        hit = _latest("{}/{}_run-*/3-month/harvest-{}.geojson".format(
+            cfg.paths.outbox, args.month, args.month))
+        if hit:
+            return hit
+    return _latest("{}/*/3-month/harvest-*.geojson".format(cfg.paths.outbox))
 
 
 def cmd_supply(cfg, args) -> int:
@@ -561,14 +559,11 @@ def cmd_species(cfg, args) -> int:
         if os.path.isfile(shelved):
             src = shelved
         else:
-            hits = sorted(glob.glob(
-                "{}/{}_run-*/3-month/harvest-{}.geojson".format(
-                    cfg.paths.outbox, args.month, args.month)))
-            src = hits[-1] if hits else ""
+            src = _latest("{}/{}_run-*/3-month/harvest-{}.geojson".format(
+                cfg.paths.outbox, args.month, args.month))
     if not src:
-        hits = sorted(glob.glob("{}/*/3-month/harvest-*.geojson".format(
-            cfg.paths.outbox)))
-        src = hits[-1] if hits else ""
+        src = _latest("{}/*/3-month/harvest-*.geojson".format(
+            cfg.paths.outbox))
     if not src or not os.path.isfile(src):
         _log("nothing to read. Give --month or --source.")
         return 1

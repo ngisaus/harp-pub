@@ -4,21 +4,21 @@ The loop
 --------
     validate
         no Required findings          -> done
-        Required findings             -> split the collection
-            registry geometry         -> reject. Do not clean it.
-            everything else           -> clean, revalidate
+        Required findings             -> clean the failing features,
+                                         revalidate
                 findings changed      -> go round again
                 findings unchanged    -> stop, nothing more to gain
         after 3 rounds still failing  -> export for human review
 
 Three decisions worth knowing about, because none of them are obvious.
 
-DO NOT CLEAN REGISTRY GEOMETRY
-    An FTEN polygon is a government boundary. If eudr_clean nudges a vertex to
-    remove a sliver, we are no longer asserting the province's polygon - we are
-    asserting our edit of it, and the provenance claim that made the geometry
-    worth having is weakened. A registry polygon that fails validation is a
-    finding about the register, and it goes to review as-is.
+ALL GEOMETRY IS CLEANED, REGISTRY GEOMETRY INCLUDED
+    Until 0.67.0 a polygon from a public register (FTEN and the like) was held
+    back from the cleaner, on the reasoning that an edited government boundary
+    weakens the provenance claim. Reversed 19 November 2026: all geometry is
+    suspect, and a register cannot be assumed to meet the EUDR standard any
+    more than a supplier can. The monthly cycle (`library.cycle`) already
+    cleaned everything; this module now agrees with it.
 
 LOOP UNTIL THE FINDINGS STOP CHANGING, NOT BLINDLY THREE TIMES
     Cleaning is largely deterministic. If pass 2 produces the same finding set
@@ -43,9 +43,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from . import adapters
-
-# Geometry that came from a public register and must not be edited.
-REGISTRY_SOURCES = ("FTEN", "BCGW", "RESULTS", "HBS")
 
 MAX_ROUNDS = 3
 
@@ -98,11 +95,6 @@ class Outcome:
 
 # ─────────────────────────────── helpers ───────────────────────────────────
 
-def _is_registry(props: dict) -> bool:
-    reg = str(props.get("harp_registry") or "").upper()
-    return any(r in reg for r in REGISTRY_SOURCES)
-
-
 def _key(props: dict) -> str:
     """Track a feature across cleaning, which renumbers everything."""
     return "{}|{}".format(props.get("harp_source_id", ""),
@@ -129,12 +121,11 @@ def _subset(collection: dict, indices: set[int]) -> dict:
 
 
 def split_failures(collection: dict, findings: list[dict]
-                   ) -> tuple[dict, dict, dict]:
-    """Split a collection into (clean, repairable, protected).
+                   ) -> tuple[dict, dict]:
+    """Split a collection into (clean, failing).
 
-    Protected means registry geometry that failed - it is not sent to the
-    cleaner. Only Required findings count as failure; Recommended ones are
-    reported and carried.
+    Only Required findings count as failure; Recommended ones are reported
+    and carried.
     """
     feats = collection.get("features", [])
     bad: set[int] = set()
@@ -145,12 +136,8 @@ def split_failures(collection: dict, findings: list[dict]
         if isinstance(i, int) and 0 <= i < len(feats):
             bad.add(i)
 
-    protected = {i for i in bad
-                 if _is_registry(feats[i].get("properties") or {})}
-    repairable = bad - protected
     ok = set(range(len(feats))) - bad
-    return (_subset(collection, ok), _subset(collection, repairable),
-            _subset(collection, protected))
+    return _subset(collection, ok), _subset(collection, bad)
 
 
 def merge(*collections: dict) -> dict:
@@ -183,7 +170,6 @@ def run(collection: dict, country_iso2: str | None = None,
 
     previous = None
     working = collection
-    protected_all = {"type": "FeatureCollection", "features": []}
 
     for round_no in range(1, max_rounds + 1):
         required = [f for f in findings
@@ -196,7 +182,7 @@ def run(collection: dict, country_iso2: str | None = None,
             rec.note = "no required findings"
             out.rounds.append(rec)
             out.findings = findings
-            out.collection = merge(working, protected_all)
+            out.collection = working
             out.status = "clean" if round_no == 1 else "cleaned"
             log("  round {}: clean".format(round_no))
             return out
@@ -208,21 +194,10 @@ def run(collection: dict, country_iso2: str | None = None,
             break
         previous = fingerprint
 
-        ok, repairable, protected = split_failures(working, findings)
-        # Registry features are pulled out of `working` and held aside, so the
-        # next round never sees them again. Merging them back in at the end
-        # without removing them here would count each one twice.
-        working = merge(ok, repairable)
-        protected_all = merge(protected_all, protected)
-        n_prot = len(protected.get("features", []))
+        ok, repairable = split_failures(working, findings)
         n_rep = len(repairable.get("features", []))
-        if n_prot:
-            rec.note = "{} registry features failed and were not cleaned".format(
-                n_prot)
-
         if not n_rep:
-            rec.note = (rec.note + "; " if rec.note else "") + \
-                "nothing left that may be cleaned"
+            rec.note = "nothing left that may be cleaned"
             out.rounds.append(rec)
             break
 
@@ -235,7 +210,7 @@ def run(collection: dict, country_iso2: str | None = None,
             out.rounds.append(rec)
             out.status = "error"
             out.note = str(exc)
-            out.collection = merge(ok, repairable, protected_all)
+            out.collection = merge(ok, repairable)
             out.findings = findings
             return out
         except Exception as exc:
@@ -258,14 +233,14 @@ def run(collection: dict, country_iso2: str | None = None,
         except adapters.MissingLibrary as exc:
             out.status = "error"
             out.note = str(exc)
-            out.collection = merge(working, protected_all)
+            out.collection = working
             return out
 
     # exhausted, stalled, or nothing further to try
-    ok, repairable, protected = split_failures(working, findings)
+    ok, repairable = split_failures(working, findings)
     out.findings = findings
     out.collection = ok
-    out.review = merge(repairable, protected, protected_all)
+    out.review = repairable
     out.status = "review" if out.review.get("features") else "cleaned"
     if out.status == "review":
         out.note = ("{} features still failing after {} round(s) - exported "

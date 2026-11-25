@@ -216,8 +216,9 @@ def _header_row(rows: list):
 
     Stricter than the CSV test, because a workbook in a drop is far more
     likely to be something else. The header must name the column exactly, and
-    the column must hold Washington permit numbers - the source register has
-    a CUT_PERMIT column full of BC cutting permits, and is not a declaration.
+    the column must hold Washington permit numbers - at least a quarter of
+    its values - since the source register has a CUT_PERMIT column full of
+    BC cutting permits, and is not a declaration.
     """
     want = set(COLUMNS["permit"])
     for i, r in enumerate(rows[:10]):
@@ -227,8 +228,12 @@ def _header_row(rows: list):
             continue
         vals = [str(x[ip]).strip().upper() for x in rows[i + 1:i + 51]
                 if ip < len(x) and x[ip] not in (None, "")]
-        if vals and sum(bool(re.fullmatch(r"\d{7}", v)) for v in vals) \
-                >= max(1, len(vals) // 2):
+        # A quarter, not a half: one list can carry several states, and
+        # Alta's (October) had more Oregon notification numbers than
+        # Washington permits. The exact header is what keeps other files
+        # out; the Washington numbers are read and the rest are left alone.
+        wa = sum(bool(re.fullmatch(r"\d{7}", v)) for v in vals)
+        if vals and wa >= max(1, min(3, len(vals)), len(vals) // 4):
             return i
     return None
 

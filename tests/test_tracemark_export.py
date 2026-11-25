@@ -277,3 +277,67 @@ def test_areas_and_suppliers_link_to_the_piles_their_loads_fed():
     assert got == {"harvest_areas_linked": 1, "suppliers_linked": 1}
     for r in rows:
         assert tms.check("sce_base", r) == []
+
+
+# ───────────── ids survive a rerun (October 2026, 25 Nov) ───────────────
+
+def test_an_outline_exported_before_keeps_its_id_when_its_place_is_renumbered():
+    """Taking one detection out of a rerun renumbered the repeated place
+    names after it - EU4371-0003 became -0002 - and 339 identical areas
+    would have gone to TraceMark as new entities."""
+    g = square(-124.0, 49.0)
+    first, _ = tmx.build_entities([item("2026-10", g, place="EU4371-0003")])
+    (old_id,) = first
+    known = {tmx.geom_hash(tmx.geom_key(g)): old_id}
+    again, _ = tmx.build_entities([item("2026-10", g, place="EU4371-0002")],
+                                  known=known)
+    assert list(again) == [old_id]
+
+
+def test_a_new_outline_gets_a_new_id_and_is_recorded(tmp_path):
+    g1, g2 = square(-124.0, 49.0), square(-125.0, 50.0)
+    ents, _ = tmx.build_entities([item("2026-10", g1, place="A")])
+    path = str(tmp_path / "ids.json")
+    known = {}
+    assert tmx.save_ids(path, known, ents) == 1
+    known = tmx.load_ids(path)
+    ents2, _ = tmx.build_entities([item("2026-10", g1, place="A-0002"),
+                                   item("2026-10", g2, place="B", n=1)],
+                                  known=known)
+    assert list(ents)[0] in ents2
+    assert len(ents2) == 2
+    assert tmx.save_ids(path, known, ents2) == 1
+    assert len(tmx.load_ids(path)) == 2
+
+
+def test_no_record_builds_ids_as_before():
+    g = square(-124.0, 49.0)
+    a, _ = tmx.build_entities([item("2026-10", g, place="P")])
+    b, _ = tmx.build_entities([item("2026-10", g, place="P")], known={})
+    assert list(a) == list(b) == ["P~" + tmx.short_hash(tmx.geom_key(g))]
+
+
+def test_a_new_scan_does_not_rename_where_old_shipments_went():
+    """Two later Hankuk scans read 'MEG.' for 'MFG,' and, being a character
+    longer, renamed the destination - changing two shipments already sent."""
+    adv = [
+        {"lot": "HANK-100", "ship_date": "2026-09-14", "scanned": True,
+         "ship_to": "HANKUK PAPER MFG, CO., LTD."},
+        {"lot": "HANK-101", "ship_date": "2026-09-20", "scanned": True,
+         "ship_to": "HANKUK PAPER MFG, CO., LTD."},
+        {"lot": "HANK-102", "ship_date": "2026-10-27", "scanned": True,
+         "ship_to": "HANKUK PAPER MEG. CO., LTD."},
+        {"lot": "HANK-103", "ship_date": "2026-10-27", "scanned": True,
+         "ship_to": "HANKUK PAPER MEG. CO., LTD.."},
+    ]
+    d = tmx.destinations(adv)
+    assert d[tmx.family("HANK-100")]["name"] == "HANKUK PAPER MFG, CO., LTD."
+
+
+def test_a_typed_advice_still_beats_scans():
+    adv = [{"lot": "HAN-1", "ship_date": "2026-01-01", "scanned": True,
+            "ship_to": "HANS0L PAPER"},
+           {"lot": "HAN-2", "ship_date": "2026-05-01", "scanned": False,
+            "ship_to": "HANSOL PAPER CO., LTD."}]
+    assert tmx.destinations(adv)[tmx.family("HAN-1")]["name"] == \
+        "HANSOL PAPER CO., LTD."

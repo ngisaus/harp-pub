@@ -77,6 +77,7 @@ The digester: dropped from the supply chain levels on 20 October 2026.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import math
 import glob
 import hashlib
@@ -232,6 +233,43 @@ def short_hash(s: str) -> str:
     return hashlib.sha1(s.encode("utf-8")).hexdigest()[:8]
 
 
+def geom_hash(gkey: str) -> str:
+    return hashlib.sha1(gkey.encode("utf-8")).hexdigest()
+
+
+# Every outline ever exported, and the id it went under. Shared by every
+# target, since every target is loaded from the same export. Only added to:
+# an outline that leaves the library and comes back keeps its id.
+IDS = os.path.join("data", "tracemark", "entity-ids.json")
+
+
+def load_ids(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh).get("ids") or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_ids(path: str, known: dict, entities: dict) -> int:
+    """Add this export's outlines to the record. Returns how many were new."""
+    added = 0
+    for sce_id, ent in entities.items():
+        for it in ent["members"]:
+            h = geom_hash(it["gkey"])
+            if h not in known:
+                known[h] = sce_id
+                added += 1
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"note": "geometry hash -> sce_id, as exported. Only "
+                           "added to. tracemark_export.py",
+                   "ids": known}, fh)
+    os.replace(tmp, path)
+    return added
+
+
 def find(folder: str, *patterns) -> str:
     for p in patterns:
         hit = sorted(glob.glob(os.path.join(folder, "**", p), recursive=True))
@@ -332,14 +370,22 @@ def _same_block(a: dict, b: dict, shapes: dict) -> bool:
     return sa.intersection(sb).area / smaller >= 0.95
 
 
-def build_entities(items: list, log=print) -> tuple:
+def build_entities(items: list, log=print, known: dict | None = None) -> tuple:
     """One entity per piece of ground. Returns (entities, changes).
 
     `entities` is {sce_id: {"members": [item, ...]}}, and every item gains
     `sce_id`. Exact geometry first, then blocks the months cleaned
     differently, joined with a union-find so the result does not depend on
     the order the months were read in.
+
+    `known` is the id each outline was exported under before ({geometry
+    hash: sce_id}, `load_ids`). Ground whose outline was exported before
+    keeps that id, whatever its place is called now: a rerun that takes one
+    area out renumbers the repeated place names after it ("EU4371-0003"
+    becomes "-0002"), and October's rerun would have sent 339 identical
+    areas to TraceMark again as new ones.
     """
+    known = known or {}
     try:
         from shapely.geometry import shape
     except ImportError:
@@ -392,11 +438,16 @@ def build_entities(items: list, log=print) -> tuple:
         members.sort(key=lambda it: (it["month"], it["n"]))
         first, last = members[0], members[-1]
         place = text(first["props"].get("ProductionPlace")) or "AREA"
-        # The place name the ground was first seen under, and a hash of the
-        # outline it was first seen with. Stable: rebuilding from the same
-        # library reproduces it, and a later month cannot change it because
-        # it cannot change what was seen first.
-        sce_id = "{}~{}".format(place, short_hash(first["gkey"]))
+        # The id this ground was exported under before, if any outline of it
+        # was. Otherwise the place name it was first seen under and a hash of
+        # the outline it was first seen with: stable, since rebuilding from
+        # the same library reproduces it and a later month cannot change
+        # what was seen first.
+        before = [known[geom_hash(it["gkey"])] for it in members
+                  if geom_hash(it["gkey"]) in known]
+        before = [b for b in before if b not in taken]
+        sce_id = before[0] if before else "{}~{}".format(
+            place, short_hash(first["gkey"]))
         while sce_id in taken:                      # a hash collision only
             sce_id += "x"
         taken.add(sce_id)
@@ -725,17 +776,36 @@ def read_advices(folder: str, log=print) -> list:
 
 
 def destinations(advices: list) -> dict:
-    """One destination per consignee, from the cleanest advice."""
+    """One destination per consignee, from the cleanest advices.
+
+    Typed advices before scans; among those, the name most of them give;
+    among those, the earliest shipped. Not the longest: October's two new
+    Hankuk scans read the consignee as "HANKUK PAPER MEG. CO., LTD.", a
+    character longer than the "MFG," the earlier scans gave, and the longest
+    won - renaming the destination and changing HANK-100 and HANK-101, which
+    had already been sent, so both were held. A new advice should not
+    rewrite where an old shipment went.
+    """
     groups: dict = {}
     for got in advices:
         dest = text(got.get("ship_to")) or text(got.get("customer"))
         if dest:
             groups.setdefault(family(got.get("lot")), []).append(
-                (not got.get("scanned"), len(dest), dest))
-    return {fam: {"name": max(g)[2], "key": own_key("DEST", fam),
-                  "country": country_of_address(max(g)[2]),
-                  "from_scan": not max(g)[0]}
-            for fam, g in groups.items()}
+                (not got.get("scanned"),
+                 iso_date(got.get("ship_date")) or
+                 iso_date(got.get("order_date")) or "9999", dest))
+    out = {}
+    for fam, g in groups.items():
+        best = max(typed for typed, _d, _n in g)
+        pool = [(d, n) for typed, d, n in g if typed == best]
+        votes = Counter(" ".join(n.upper().split()) for _d, n in pool)
+        top = max(votes.values())
+        name = min((d, n) for d, n in pool
+                   if votes[" ".join(n.upper().split())] == top)[1]
+        out[fam] = {"name": name, "key": own_key("DEST", fam),
+                    "country": country_of_address(name),
+                    "from_scan": not best}
+    return out
 
 
 def destination_rows(dest: dict, added: str) -> list:
@@ -772,11 +842,12 @@ def inbound_batches(items: list) -> dict:
     return out
 
 
-def lot_dispositions(path: str) -> dict:
+def lot_dispositions(path: str, month: str = "") -> dict:
     """Lot id to the mill order it was made against, from the lot list."""
     import pandas as pd
+    from harp import lots as L
     try:
-        frame = pd.read_excel(path)
+        frame = pd.read_excel(path, sheet_name=L.lot_sheet(path, month))
     except Exception:                                   # noqa: BLE001
         return {}
     out: dict = {}
@@ -837,8 +908,8 @@ def outbound_batches(intake: str, months: list, batches: dict,
         if not path:
             log("  {}: no lot list".format(month))
             continue
-        the_lots = L.read_lots(path, log=lambda *_a: None)
-        dispo = lot_dispositions(path)
+        the_lots = L.read_lots(path, log=lambda *_a: None, month=month)
+        dispo = lot_dispositions(path, month)
         deliveries = L.read_intake(intake, until=month,
                                    log=lambda *_a: None, f=f)
         walks = [L.walk(lot, deliveries, f, log=None) for lot in the_lots]
@@ -1032,6 +1103,9 @@ def main(argv=None) -> int:
                     help="folder of shipment advices, searched recursively. "
                          "Default: the intake folder, where the drops put them")
     ap.add_argument("--out", default="data/outbox/tracemark")
+    ap.add_argument("--ids", default=IDS,
+                    help="the record of the id each outline was exported "
+                         "under (default %(default)s)")
     args = ap.parse_args(argv)
 
     added = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
@@ -1041,7 +1115,11 @@ def main(argv=None) -> int:
 
     print("\nharvest areas")
     items = load_library(args.library, months)
-    entities, changes = build_entities(items)
+    known = load_ids(args.ids)
+    if not known:
+        print("  no record of earlier ids ({}) - ids are built from the "
+              "library, and recorded".format(args.ids))
+    entities, changes = build_entities(items, known=known)
     print("  {:,} feature(s) are {:,} piece(s) of ground; {} changed outline "
           "between months".format(len(items), len(entities), len(changes)))
 
@@ -1140,6 +1218,10 @@ def main(argv=None) -> int:
         len(problems)) if problems else
         "every row fits its table, and every key it names has a row"))
     print("written to {}".format(args.out))
+    if not problems:
+        n = save_ids(args.ids, known, entities)
+        print("ids: {:,} outline(s) recorded, {:,} new ({})".format(
+            len(known), n, args.ids))
     return 1 if problems else 0
 
 

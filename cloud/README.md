@@ -10,6 +10,74 @@ The `harp` folder holds the code and the data. It runs locally as it always
 has; `cloud/` and `harp/cloudrun.py` are the only additions, and nothing
 local uses them. The same code goes into the image.
 
+## Harmac's TraceMark projects (Terraform)
+
+The resources, job and access are Terraform (`cloud/terraform`); `setup.ps1`
+builds, migrates and adds the key. Dev first: `ngis-harmac-tms-dev-uswe1`.
+TEST later with its own `tfvars/tst.*`. Windows PowerShell 5.1: arguments
+starting with `-` that contain a dot are quoted.
+
+**Once per machine** - Terraform's own sign-in (separate from gcloud's; click
+the consent screen yourself):
+
+    gcloud auth application-default login
+    gcloud auth application-default set-quota-project ngis-harmac-tms-dev-uswe1
+
+**Once per project** - the bucket Terraform keeps its state in:
+
+    gcloud storage buckets create gs://ngis-harmac-tms-dev-uswe1-harp-tfstate --location=us-west1 --uniform-bucket-level-access --project ngis-harmac-tms-dev-uswe1
+    gcloud storage buckets update gs://ngis-harmac-tms-dev-uswe1-harp-tfstate --versioning
+
+**1. Resources** - APIs, image store, bucket, service account, empty key
+secret, access. No job yet (`image_tag` is empty).
+
+    cd cloud\terraform
+    terraform init "-backend-config=tfvars/dev.backend"
+    terraform plan "-var-file=tfvars/dev.tfvars" "-out=dev.plan"
+    terraform apply dev.plan
+    cd ..\..
+
+Read the plan summary before applying. First time: 13 to add, 0 to change,
+0 to destroy. Commit `.terraform.lock.hcl` after the first init.
+
+**2. The Fellwatch key** - typed, never pasted into a file or chat:
+
+    powershell -ExecutionPolicy Bypass -File .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step key
+
+**3. Image** - every new HARP version. Rebuild the wheels first if any NGIS
+library changed (from the Validator-X folder:
+`python -m pip wheel --no-deps -w harp\cloud\wheels .\eudr_clean .\eudr_geojson .\bcparcel`).
+
+    python pack_source.py --cloud
+    powershell -ExecutionPolicy Bypass -File .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step build
+
+**4. The job** - set `image_tag` in `tfvars/dev.tfvars` to the version just
+built, then plan (first time: 1 to add; a new version: 1 to change) and apply
+as in step 1.
+
+**5. The data** - the laptop's state into the bucket:
+
+    powershell -ExecutionPolicy Bypass -File .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step migrate
+
+**6. Check it:**
+
+    gcloud run jobs execute harp --region us-west1 --project ngis-harmac-tms-dev-uswe1 --wait --args=status
+
+Notes:
+- The migrate copies every ledger, but the cloud loads nothing until it is
+  made DEV's loader (design step 3); until then the laptop alone loads DEV.
+  The job cannot reach TEST or PRD.
+- The dataset grant is one member added to TraceMark's `tracemark_integration`.
+  If TraceMark's own Terraform manages that dataset's access, its next apply
+  may remove it: tell James before the cloud starts loading.
+- Species (Earth Engine) needs `harp-runner` registered for Earth Engine:
+  ask James. Without it a month runs, minus species.
+
+## The first prototype (`ngis-tracemark-eo-dev`)
+
+Built with `setup.ps1` alone, before Terraform. To be retired; kept for
+reference until then.
+
 ## Deploying to a project, start to finish
 
 Run everything from the `harp` folder, in PowerShell, signed in to gcloud

@@ -77,12 +77,21 @@ KEYS = {
 # whether the content did.
 VOLATILE = {"created_at", "created_by", "processed_at"}
 
-REPLY_TABLES = ("production_batch_reply", "transaction_reply",
-                "sce_assessment_status", "data_ingestion_reply")
+# What TraceMark writes back into the same dataset once it has ingested a
+# load: one row per ingestion job, the rows it rejected, the rows it produced
+# and the rows it saw twice. The `*_reply` tables of earlier deployments do
+# not exist on the Postgres platform; asking for them gave 404s and reported
+# nothing.
+REPLY_TABLES = ("data_ingestion_job", "data_ingestion_error",
+                "data_ingestion_output", "data_ingestion_duplicate")
 
 # Columns a reply table may carry its verdict in, in the order they are tried.
-STATUS_COLUMNS = ("status", "batch_status", "verdict", "status_reason",
-                  "assessment_status", "result", "dds_status", "outcome")
+STATUS_COLUMNS = ("status", "job_status", "state", "batch_status", "verdict",
+                  "status_reason", "assessment_status", "result",
+                  "dds_status", "outcome", "error_type", "error_code")
+
+# Columns a reply table may be read forward on, in the order they are tried.
+WATERMARK_COLUMNS = ("modified_at", "updated_at", "created_at")
 
 
 def now() -> str:
@@ -388,11 +397,11 @@ def load(export_dir: str, project: str, dataset: str, ledger_path: str,
 
 def replies(project: str, dataset: str, ledger_path: str, out_dir: str,
             since: str = "", client=None, log=print) -> int:
-    """New rows in TraceMark's reply tables since the last read, to CSV.
+    """New rows in TraceMark's ingestion tables since the last read, to CSV.
 
-    Polled on `modified_at`, which TraceMark advances whenever it re-emits a
-    row. Each table's watermark is kept in the ledger, so a second read
-    returns only what changed.
+    Read forward on the first of `WATERMARK_COLUMNS` a table has. Each
+    table's watermark is kept in the ledger, so a second read returns only
+    what changed. A table that is missing is reported and skipped.
     """
     target = "{}.{}".format(project, dataset)
     ledger = Ledger.open(ledger_path, target)
@@ -411,16 +420,17 @@ def replies(project: str, dataset: str, ledger_path: str, out_dir: str,
                 table, str(exc).splitlines()[0][:80]))
             continue
         cols = [f.name for f in meta.schema]
+        wm = next((c for c in WATERMARK_COLUMNS if c in cols), None)
         mark = since or ledger.data["replies"].get(table, "")
         sql = "SELECT * FROM `{}`".format(table_id)
         params = []
-        if "modified_at" in cols and mark:
+        if wm and mark:
             from google.cloud import bigquery
-            sql += " WHERE modified_at > @mark"
+            sql += " WHERE `{}` > @mark".format(wm)
             params = [bigquery.ScalarQueryParameter("mark", "TIMESTAMP",
                                                     mark)]
-        if "modified_at" in cols:
-            sql += " ORDER BY modified_at"
+        if wm:
+            sql += " ORDER BY `{}`".format(wm)
         if params:
             from google.cloud import bigquery
             job = client.query(sql, job_config=bigquery.QueryJobConfig(
@@ -443,9 +453,9 @@ def replies(project: str, dataset: str, ledger_path: str, out_dir: str,
                 "{} {:,}".format(k or "(blank)", n) for k, n in
                 Counter(str(r.get(status) or "") for r in rows).most_common(6))
         log("  {:<24}{:>7,} new row(s){}".format(table, len(rows), summary))
-        if "modified_at" in cols and rows:
+        if wm and any(r.get(wm) for r in rows):
             ledger.data["replies"][table] = str(max(
-                r["modified_at"] for r in rows if r.get("modified_at")))
+                r[wm] for r in rows if r.get(wm)))
     ledger.save()
     log("written to {}".format(folder))
     return 0

@@ -1395,19 +1395,19 @@ class App(tk.Tk):
             return
         opts = library_stage.settings(self.cfg)
         root = self.library_dir.get().strip() or opts["path"]
-        hits = sorted(glob.glob("{}/{}_run-*/3-month/harvest-{}.geojson"
-                                .format(self.cfg.paths.outbox, month, month)))
-        src = hits[-1] if hits else ""
+        src = run_stage.latest_run(glob.glob(
+            "{}/{}_run-*/3-month/harvest-{}.geojson".format(
+                self.cfg.paths.outbox, month, month)))
         if not src:
-            hits = sorted(glob.glob("{}/*/3-month/harvest-*.geojson".format(
-                self.cfg.paths.outbox)))
+            hits = glob.glob("{}/*/3-month/harvest-*.geojson".format(
+                self.cfg.paths.outbox))
             if not hits:
                 messagebox.showwarning(
                     "Nothing to build from",
                     "No harvest collection in the outbox. Run the month "
                     "first.")
                 return
-            src = hits[-1]
+            src = run_stage.latest_run(hits)
 
         def work():
             self.log("\nfrom {}".format(os.path.basename(src)))
@@ -1440,10 +1440,9 @@ class App(tk.Tk):
         approved = os.path.isfile(src)
         if not approved:
             # Fall back to the newest run folder for that month.
-            hits = sorted(glob.glob("{}/{}_run-*/3-month/harvest-{}.geojson"
-                                    .format(self.cfg.paths.outbox, month,
-                                            month)))
-            src = hits[-1] if hits else ""
+            src = run_stage.latest_run(glob.glob(
+                "{}/{}_run-*/3-month/harvest-{}.geojson".format(
+                    self.cfg.paths.outbox, month, month)))
             if not src:
                 messagebox.showwarning(
                     "Nothing to deliver",

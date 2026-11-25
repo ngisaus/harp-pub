@@ -789,13 +789,164 @@ def run_folder(cfg, month: str, stamp: str) -> str:
 
     Every run is kept. They are cheap, and the one you want to look at is
     usually the one before the one that worked.
+
+    Named `<month>_run-<YYYYMMDD-HHMMSS>`. Folders made before 0.67.0 carry
+    the time alone (`2026-10_run-095502`), which does not sort by when the
+    run happened - a 14:00 run on the 12th sorted after a 09:55 run on the
+    13th. Use `latest_run` to pick a run, never the last name in a listing.
     """
-    short = stamp.split("-")[-1] if "-" in stamp else stamp
-    name = "{}_run-{}".format(month or stamp[:8], short)
+    name = "{}_run-{}".format(month or stamp[:8], stamp)
     path = os.path.join(cfg.paths.outbox, name)
     for sub in ("1-resolved", "2-detection", "3-month"):
         os.makedirs(os.path.join(path, sub), exist_ok=True)
     return path
+
+
+_RUN_PART = re.compile(r"^(.*?_run-([^/\\]+))")
+_FULL_STAMP = re.compile(r"^\d{8}-\d{6}$")
+
+
+def run_started(path: str) -> str:
+    """When the run a path belongs to started, as `YYYYMMDD-HHMMSS`.
+
+    Taken from the run's `status.json`, then from a dated folder name, then
+    - for folders older than both - from when the run's files were written.
+    Empty for a path that is not inside a run folder.
+    """
+    m = _RUN_PART.match(str(path).replace("\\", "/"))
+    if not m:
+        return ""
+    folder, tag = m.group(1), m.group(2)
+    try:
+        with open(os.path.join(folder, STATUS_FILE), encoding="utf-8") as fh:
+            started = str(json.load(fh).get("started") or "")
+        if _FULL_STAMP.match(started):
+            return started
+    except (OSError, ValueError, AttributeError):
+        pass
+    if _FULL_STAMP.match(tag):
+        return tag
+    try:
+        stamps = [os.path.getmtime(os.path.join(root, f))
+                  for root, _d, files in os.walk(folder) for f in files]
+        when = min(stamps) if stamps else os.path.getmtime(folder)
+        return datetime.fromtimestamp(when).strftime("%Y%m%d-%H%M%S")
+    except OSError:
+        return ""
+
+
+def latest_run(paths) -> str:
+    """The latest of some paths: the latest month, and within a month the run
+    that started last. Paths outside a run folder sort by name, as they
+    always did."""
+    paths = list(paths)
+    if not paths:
+        return ""
+
+    def key(p):
+        m = _RUN_PART.match(str(p).replace("\\", "/"))
+        month = os.path.basename(m.group(1)).split("_run-")[0] if m else ""
+        return (month, run_started(p), str(p))
+    return max(paths, key=key)
+
+
+# ── progress, for anyone watching a run ──────────────────────────────────
+
+STATUS_FILE = "status.json"
+
+# What each stage is, in words a person reading a progress screen follows.
+STAGE_WORDS = {
+    "sort": "sorting the drop", "supply": "reading deliveries",
+    "resolve": "resolving supply sources", "search": "building search areas",
+    "split": "separating harvest areas from search areas",
+    "detect": "asking the detection service", "enrich": "joining detections "
+    "back to suppliers", "declared": "adding producer-declared areas",
+    "dates": "dating harvest areas", "species": "reading species",
+    "gaps": "estimating missing values", "eudr": "adding EUDR fields",
+    "stage": "validating and staging the month",
+}
+
+
+class RunStatus:
+    """`status.json` in the run folder, rewritten as the run moves.
+
+    Written for whoever is watching - a console, a portal, or a person with
+    the folder open - so it says where the run is in words, not codes, and
+    it is complete enough to read on its own. The run log stays the full
+    record; this is the summary that is true at every moment.
+    """
+
+    def __init__(self):
+        self.path = ""
+        self.doc = {}
+
+    def bind(self, out_dir: str, month: str, stamp: str) -> None:
+        self.path = os.path.join(out_dir, STATUS_FILE)
+        now = datetime.now().isoformat(timespec="seconds")
+        self.doc = {"month": month, "run": os.path.basename(out_dir),
+                    "started": stamp, "updated": now, "state": "running",
+                    "stage": "", "message": "starting", "stages": {}}
+        self._save()
+
+    def stage(self, name: str, state: str, note: str = "") -> None:
+        if not self.path:
+            return
+        now = datetime.now().isoformat(timespec="seconds")
+        entry = self.doc["stages"].setdefault(name, {})
+        entry.update({"state": state, "note": note, "at": now})
+        if state == "running":
+            entry.setdefault("since", now)
+        words = STAGE_WORDS.get(name, name)
+        self.doc.update({"stage": name, "updated": now, "message": (
+            "{}: {}".format(words, note) if note else words)})
+        self._save()
+
+    def wrap(self, on_stage):
+        """A stage callback that records progress and passes it on."""
+        def cb(name, state, note=""):
+            self.stage(name, state, note)
+            if on_stage:
+                on_stage(name, state, note)
+        return cb
+
+    def finish(self, result=None, error: str = "") -> None:
+        if not self.path:
+            return
+        result = result or {}
+        if error:
+            state, message = "failed", "stopped by an error: " + error[:300]
+        elif result.get("ok") is False:
+            state, message = "failed", result.get("why") or "nothing to run"
+        else:
+            where = result.get("stopped_at") or ""
+            lib = result.get("library_state") or ""
+            if lib == "pending":
+                state, message = "done", "finished; waiting on approval"
+            elif lib == "quarantine":
+                state, message = ("needs attention", "finished with findings "
+                                  "outstanding; in quarantine")
+            elif where == "month written":
+                state, message = "done", "finished; month written, not staged"
+            elif where and where not in ("staged", "library"):
+                state = "stopped"
+                message = "stopped at {}{}".format(
+                    where, ": " + result["why"] if result.get("why") else "")
+            else:
+                state, message = "done", "finished"
+        self.doc.update({"state": state, "message": message,
+                         "finished": datetime.now().isoformat(
+                             timespec="seconds")})
+        for k in ("stopped_at", "library_state", "month_features",
+                  "detections", "resolved", "sources"):
+            if result.get(k) not in (None, ""):
+                self.doc[k] = result[k]
+        self._save()
+
+    def _save(self) -> None:
+        try:
+            io.write_json(self.path, self.doc)
+        except Exception:
+            pass        # progress is a courtesy; it must never stop a run
 
 
 def _write(path: str, name: str, feats: list[dict], extra: dict) -> str:
@@ -806,13 +957,30 @@ def _write(path: str, name: str, feats: list[dict], extra: dict) -> str:
         "features": feats})
 
 
-def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
-        register: str = "", mills_csv: str = "", alias_override: str = "",
-        max_block_ha: float = MAX_BLOCK_HA, radius_km: float = 150.0,
-        fetch_geometry: bool = True, unique: bool = True,
-        detect: bool = True, stage: bool = True, validate: bool = True,
-        api_base: str = "", limit: int = 0,
-        log=print, on_stage=None) -> dict:
+def run(cfg, folder: str, **kwargs) -> dict:
+    """The whole month, from the client's drop to a staged library month.
+
+    See `_run` for the arguments. This wrapper keeps the run's `status.json`
+    honest at the end, whichever way the run ends - finished, stopped early,
+    or broken by an exception.
+    """
+    status = RunStatus()
+    try:
+        result = _run(cfg, folder, _status=status, **kwargs)
+    except Exception as exc:
+        status.finish(error="{}: {}".format(type(exc).__name__, exc))
+        raise
+    status.finish(result)
+    return result
+
+
+def _run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
+         register: str = "", mills_csv: str = "", alias_override: str = "",
+         max_block_ha: float = MAX_BLOCK_HA, radius_km: float = 150.0,
+         fetch_geometry: bool = True, unique: bool = True,
+         detect: bool = True, stage: bool = True, validate: bool = True,
+         api_base: str = "", limit: int = 0,
+         log=print, on_stage=None, _status=None) -> dict:
     """The whole month, from the client's drop to a staged library month.
 
     Sort, resolve, search areas, split, union, detect, join back, validate,
@@ -829,9 +997,11 @@ def run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
     return before it can say where it is. Called with 'running' then 'done';
     the names are sort, resolve, search, split.
     """
-    stage_cb = on_stage or (lambda *_a, **_k: None)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = run_folder(cfg, month, stamp)
+    _status = _status or RunStatus()
+    _status.bind(out_dir, month, stamp)
+    stage_cb = _status.wrap(on_stage)
     run_rec = manifest.Run(cfg, "run", {"folder": folder})
     written, lines = [], []
 

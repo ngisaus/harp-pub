@@ -2227,3 +2227,56 @@ def test_a_declared_area_carries_a_dominant_species(tmp_path):
 def test_window_across_configurations(month, lag, expect_start):
     start, _end = run_stage._window(month, lag)
     assert start == expect_start
+
+
+def test_a_permit_list_by_supplier_is_a_declaration_not_the_register(tmp_path):
+    """Alta's FP notifications (October 2026): Date, Supplier, State, FPA #.
+    Its Supplier column matched the register's signature, so it was sorted
+    as the register and would have replaced ours for the whole run - search
+    areas for 70 names instead of every supplier who delivered - while its
+    Washington permits were never read."""
+    import openpyxl
+    from harp import declarations, package
+    p = tmp_path / "Alta FP Notifications Numbers.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Date", "Supplier", "State", "FPA #"])
+    ws.append(["2026-09-16", "Nutter Logging Company", "WA", 2305886])
+    ws.append(["2026-09-16", "Seth Andersen", "WA", 2423113])
+    ws.append(["2026-09-16", "Tom French Enterprises", "WA", 2619076])
+    ws.append(["2026-09-16", "Chilton Inc.", "OR", "2025-532-05492c"])
+    # More Oregon rows than Washington, as in the real file.
+    for n in range(5):
+        ws.append(["2026-10-07", "Oregon grower", "OR",
+                   "2026-531-0{}180".format(n)])
+    wb.save(p)
+    assert package.classify(str(p)).kind != "supplier_register"
+    assert declarations.looks_like(str(p)) == "identifiers"
+    permits = {r["permit"] for r in declarations.read_table(
+        str(p), log=lambda *_a: None)}
+    assert {"2305886", "2423113"} <= permits
+    assert not any("-" in x for x in permits)
+
+
+def test_a_bc_cutting_permit_column_is_not_a_declaration(tmp_path):
+    import openpyxl
+    from harp import declarations
+    p = tmp_path / "source.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["SOURCEID", "CUT_PERMIT"])
+    for n in range(10):
+        ws.append(["S{}".format(n), "A{}".format(n)])
+    wb.save(p)
+    assert declarations.looks_like(str(p)) == ""
+
+
+def test_our_register_is_still_the_register(tmp_path):
+    import csv
+    from harp import package
+    p = tmp_path / "supplier_register.csv"
+    with open(p, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["Supplier", "Code", "Jurisdiction", "Class"])
+        w.writerow(["0928548 B.C. Ltd", "0928548", "British Columbia", "A"])
+    assert package.classify(str(p)).kind == "supplier_register"

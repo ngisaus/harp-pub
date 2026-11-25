@@ -2,7 +2,7 @@
 
 # HARP — Harvest Area Resolution Pipeline
 
-**Version 0.66.0** · 13 November 2026 · see `VERSION.md` for what changed
+**Version 0.68.0** · 25 November 2026 · see `VERSION.md` for what changed
 
 HARP aggregates likely harvest areas associated with timber log and wood chip purchases by Harmac Pacific.
 
@@ -131,6 +131,13 @@ It is never written to code or config. On Windows, once:
 then open a new PowerShell window. Every month records the Fellwatch run it
 was built from (`detection_run_id`), so its detections can be fetched again
 exactly by setting `sources.detection.run_id`.
+
+From Fellwatch run `2026-11-23-a`, blocks under 4 ha come back as polygons
+rather than points. **When rerunning a month already loaded into TraceMark,
+pin the run it was built from** (January-October 2026: `2026-11-10-c`), or each
+small block arrives with a new outline and becomes a second entity.
+`sources.detection.small_as` (`shape` or `point`) asks for one form or the
+other; blank takes Fellwatch's default.
 
 To compare the two services on a month already run:
 

@@ -269,7 +269,18 @@ sources:
     # answer exactly, or to reach a month older than the current layer's
     # rolling year. Blank means the latest build. Every answer's run is
     # recorded in the month's metadata as detection_run_id.
+    #
+    # RERUNNING A MONTH ALREADY IN TRACEMARK: rerun it on the service it was
+    # built with, or its harvest areas change and arrive as new entities
+    # beside the loaded ones. January-October 2026 were built with the legacy
+    # service: rerun those with `--service legacy`. A month built on
+    # Fellwatch: pin the run it records as detection_run_id (from run
+    # 2026-11-23-a blocks under 4 ha come back as polygons, not points).
     run_id: ""
+    # Blocks under 4 ha: "shape" (their outline - Fellwatch's default from
+    # run 2026-11-23-a), "point" (their centre, as before), or blank to take
+    # Fellwatch's default.
+    small_as: ""
 
   supplier_file:
     accepted: [geojson, shp, gpkg, kml]

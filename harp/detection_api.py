@@ -23,7 +23,9 @@ A CSV (whatever the file is named):
     geo             the geometry as WKT
     date            the disturbance date of the block
     area_ha         its size
-    feature_type    'polygon', or 'point' below four hectares
+    feature_type    'polygon'; or 'point' for a block under four hectares,
+                    in Fellwatch runs before 2026-11-23-a or when asked for
+                    with smallAs=point
 
 Fellwatch adds `run_id` (the layer build it came from - kept as
 `detection_run_id`, so an answer can be repeated exactly) and `aoi_ids`
@@ -117,6 +119,7 @@ class Endpoint:
     key: str = ""
     token: str = ""
     run_id: str = ""
+    small_as: str = ""
 
     def headers(self, url: str = "") -> dict:
         """Auth headers - only for the service's own host, so a key never
@@ -168,9 +171,14 @@ def endpoint(cfg=None, base: str = "", service: str = "",
                 "PowerShell window.\n"
                 "  Or use the old service:  --service legacy".format(
                     spec["key_env"]))
+    small_as = str(_settings(cfg).get("small_as") or "").strip().lower()
+    if small_as and small_as not in ("shape", "point"):
+        raise DetectionError("sources.detection.small_as is '{}' - use shape, "
+                             "point, or leave it blank".format(small_as))
     return Endpoint(name=name, base=(base or spec["base"]).rstrip("/"),
                     key=key, token=token,
-                    run_id=str(_settings(cfg).get("run_id") or "").strip())
+                    run_id=str(_settings(cfg).get("run_id") or "").strip(),
+                    small_as=small_as)
 
 
 def _legacy(base: str = "", token: str = "") -> Endpoint:
@@ -252,6 +260,10 @@ def submit(path: str, start: str, end: str, ep: Endpoint,
         if ep.run_id:
             data["runId"] = ep.run_id
             log("  pinned to run {}".format(ep.run_id))
+        if ep.small_as:
+            # Blocks under 4 ha as their shape (Fellwatch's default from run
+            # 2026-11-23-a) or as their centre point (as before).
+            data["smallAs"] = ep.small_as
     r = _send(s, "POST", ep.base + "/upload/process", ep, log,
               files={"file": (os.path.basename(path), blob,
                               "application/geo+json")},

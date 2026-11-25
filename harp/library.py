@@ -336,6 +336,17 @@ def _after_cleaning(feats: list[dict], log=print) -> list[dict]:
     return feats
 
 
+def _failing(required: list, n: int):
+    """The features the required findings name, or None if any names none."""
+    bad = set()
+    for f in required:
+        i = f.get("feature_id")
+        if isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < n:
+            return None
+        bad.add(i)
+    return bad
+
+
 def cycle(features: list[dict], max_passes: int, clean_opts: dict,
           country_iso2: str | None = None, log=print, suppress=(),
           always_clean: bool = False) -> dict:
@@ -397,16 +408,39 @@ def cycle(features: list[dict], max_passes: int, clean_opts: dict,
                     "recommended": len(rec), "findings": req,
                     "history": history}
 
-        log("  cleaning…")
-        result = clean_file(coll, **clean_opts)
+        # Only what failed is cleaned. Cleaning the whole month because six
+        # features failed reshaped every other one - split multipart
+        # outlines, small polygons turned to points, vertices stripped - and
+        # a harvest area whose outline changes is a new entity to TraceMark:
+        # October's rerun (25 Nov) would have sent 1,600 duplicates. A
+        # feature that passed is left exactly as it was. A finding that names
+        # no feature cleans the whole month, as before, and says so; so does
+        # `always_clean`, for a lot package going to a customer.
+        feats = coll["features"]
+        bad = _failing(req, len(feats))
+        if always_clean or bad is None:
+            if bad is None and req:
+                log("  a required finding names no feature - cleaning the "
+                    "whole month")
+            todo, keep = list(range(len(feats))), []
+        else:
+            todo = sorted(bad)
+            keep = [f for i, f in enumerate(feats) if i not in bad]
+        log("  cleaning {:,} of {:,} feature(s)…".format(len(todo),
+                                                         len(feats)))
+        result = clean_file({"type": "FeatureCollection",
+                             "features": [feats[i] for i in todo]},
+                            **clean_opts)
         # And on the way back. The cleaner builds geometry through shapely
         # too - every polygon it converts to a point comes back with tuple
         # coordinates - so without this the next pass reports them all as
         # "invalid point shape" and cleans the whole month again to no
         # purpose. February took three passes instead of one that way, each
         # pass stripping vertices it did not need to.
+        # Untouched features first, so a name the cleaner's output collides
+        # with is the cleaned feature's to give up, not theirs.
         kept = _after_cleaning(
-            _as_json_types(result.get("valid_features") or []), log)
+            keep + _as_json_types(result.get("valid_features") or []), log)
         failed = result.get("failed_features") or []
         if failed:
             log("  {:,} feature(s) the cleaner could not fix".format(
@@ -480,7 +514,7 @@ def build(root: str, month: str, features: list[dict], deliveries_path: str,
         # attempt is worth keeping.
         dest = os.path.join(d["quarantine"],
                             "{}_run-{}".format(month, run_id or
-                                               datetime.now().strftime("%H%M%S")))
+                                               datetime.now().strftime("%Y%m%d-%H%M%S")))
     else:
         dest = os.path.join(d["pending"], month)
     os.makedirs(dest, exist_ok=True)

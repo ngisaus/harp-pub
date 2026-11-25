@@ -77,8 +77,11 @@ SIGNATURES = [
     # A register lists suppliers. A file carrying a timber mark is a record
     # of what arrived, whatever else it has in it - so a mark column rules a
     # file out as a register, rather than relying on the log signatures above
-    # to catch every spelling first.
-    ("supplier_register", {"Supplier"},
+    # to catch every spelling first. It also needs our Code column: a client
+    # list of permit numbers by supplier (Alta's FP notifications, October)
+    # has a Supplier column too, was taken for the register, and would have
+    # replaced ours for the whole run.
+    ("supplier_register", {"Supplier", "Code"},
      {"Lot ID", "SOURCEID", "latitude", "TIMBER_MARK", "Timber Mark",
       "TIMBERMARK", "UNITID"},
      "our own supplier register - says which suppliers still need a search "
@@ -241,6 +244,10 @@ def classify(path: str) -> Item:
             item.kind = "log_delivery"
             item.note = ("a log delivery record, read as the client exports "
                          "it - which timber marks arrived and when.")
+            if log_deliveries.headerless(path):
+                item.note = ("a boom scale export with no header row - read "
+                             "with the standard boom layout. Ask the "
+                             "supplier to keep the header.")
             return item
     except Exception:
         # A reader that cannot make up its mind leaves the file unknown,

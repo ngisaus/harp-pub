@@ -387,3 +387,27 @@ def test_a_missing_block_and_a_moved_date_are_found(tmp_path):
     assert r["only_old"] == 1 and r["only_new"] == 0
     shifts = json.load(open(out / "compare-date-shifts.geojson"))
     assert shifts["features"][0]["properties"]["days_apart"] == 8
+
+
+# ─────────────────────── small blocks (Fellwatch 0.9.1) ────────────────────
+
+def test_small_as_is_sent_when_set(tmp_path, monkeypatch, quiet):
+    monkeypatch.setenv("FELLWATCH_KEY", KEY)
+    script = _Script([_Resp(200, _completed()), _Resp(200, _completed()),
+                      _Resp(200, content=CSV.encode())])
+    monkeypatch.setattr(da, "_session", script.session)
+    da.run(_union(tmp_path), "2026-08-01", "2026-10-31", str(tmp_path),
+           log=lambda *_a: None,
+           service=da.endpoint(_cfg(small_as="point")))
+    assert script.calls[0]["data"]["smallAs"] == "point"
+
+
+def test_small_as_left_blank_takes_fellwatchs_default(monkeypatch):
+    monkeypatch.setenv("FELLWATCH_KEY", KEY)
+    assert da.endpoint(_cfg()).small_as == ""
+
+
+def test_a_wrong_small_as_is_refused_before_sending(monkeypatch):
+    monkeypatch.setenv("FELLWATCH_KEY", KEY)
+    with pytest.raises(da.DetectionError):
+        da.endpoint(_cfg(small_as="circle"))
