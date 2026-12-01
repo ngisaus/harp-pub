@@ -1,0 +1,9 @@
+{% extends "console/layout.html" %}{% from "macros.html" import watcher %}
+{% block title %}Execution{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Execution</h1><div class="mono muted">{{ ex.id }}{% if ex.meta %} · {{ (ex.meta.args or [])|join(" ") }} · {{ ex.meta.who }}{% endif %}</div></div>
+<div class="actions"><a class="btn" href="/runs">All runs</a></div></div>
+{% if not ex.found %}<div class="note" id="waitnote">Waiting for the job to start. This page follows it as soon as it does.</div>{% endif %}
+{{ watcher(ex.id, "/api/live/" ~ ex.id, download="/live/" ~ ex.id ~ "/log.txt") }}
+<script>document.addEventListener("DOMContentLoaded",()=>document.getElementById("watch-{{ ex.id }}").addEventListener("finished",e=>{const s=(e.detail.status||{});if(s.run)HARP.toast("Finished - the run folder is "+s.run);}));</script>
+{% endblock %}

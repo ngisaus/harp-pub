@@ -1,0 +1,15 @@
+{% extends "portal/layout.html" %}{% from "macros.html" import pill, journey_pill %}
+{% block title %}Input data{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Input data</h1><div class="muted">Every month's files as sent. Open a month to see its files and their check.</div></div></div>
+<div class="card"><table>
+<tr><th>Month</th><th>Sent</th><th>Files</th><th>Check</th><th>Where it is</th></tr>
+{% for r in rows %}{% set last = r.last %}
+<tr class="click" onclick="location.href='/input/{{ r.month }}'"><td>{{ icon('months')|safe }} <b>{{ r.month|month_name }}</b></td>
+<td class="small">{% if last %}{{ last.at|when }} by {{ last.by }}{% if r.sends > 1 %} <span class="muted">· {{ r.sends }} drops</span>{% endif %}{% else %}<span class="muted">before the portal</span>{% endif %}</td>
+<td class="small muted">{{ r.files }}</td>
+<td>{% if last and last.light %}{{ pill(last.light, {"green":"complete","amber":"with warnings","red":"incomplete"}.get(last.light)) }}{% else %}<span class="muted small">open to check</span>{% endif %}</td>
+<td>{{ journey_pill(r.journey) }}</td></tr>
+{% else %}<tr><td class="muted" colspan="5">Nothing has been sent yet.</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

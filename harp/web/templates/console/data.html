@@ -1,0 +1,27 @@
+{% extends "console/layout.html" %}
+{% block title %}Data{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Data</h1><div class="mono muted small">{{ cfg.store or "bucket" }}/{{ b.prefix }}</div></div>
+{% if me.can_change %}<div class="actions"><button class="btn" onclick="document.getElementById('up').click()">{{ icon('upload')|safe }} Upload here</button><input type="file" id="up" multiple hidden></div>{% endif %}</div>
+<div class="card">
+<div class="row small" style="margin-bottom:10px"><a href="/data">bucket</a>{% set acc = namespace(p="") %}{% for part in b.prefix.split("/") if part %}{% set acc.p = acc.p ~ ("/" if acc.p else "") ~ part %} / <a href="/data?prefix={{ acc.p|urlencode }}">{{ part }}</a>{% endfor %}</div>
+<table><tr>{% if me.can_change %}<th style="width:28px"><input type="checkbox" onchange="document.querySelectorAll('.pick').forEach(c=>c.checked=this.checked)"></th>{% endif %}<th>Name</th><th>Size</th><th>Updated</th><th></th></tr>
+{% if b.prefix %}<tr><td colspan="5"><a href="/data?prefix={{ b.parent|urlencode }}">↑ up</a></td></tr>{% endif %}
+{% for f in b.folders %}<tr>{% if me.can_change %}<td></td>{% endif %}<td colspan="4"><a href="/data?prefix={{ ((b.prefix ~ '/') if b.prefix else '') ~ f }}">{{ icon('folder')|safe }} {{ f }}</a></td></tr>{% endfor %}
+{% for f in b.files %}<tr>{% if me.can_change %}<td><input type="checkbox" class="pick" value="{{ f.key }}"></td>{% endif %}
+<td><a href="/view?key={{ f.key|urlencode }}">{{ icon('file')|safe }} {{ f.key|base }}</a></td><td class="small muted">{{ f.size|size }}</td><td class="small muted">{{ f.updated|when }}</td>
+<td class="row" style="justify-content:flex-end"><a class="btn small" href="/file?key={{ f.key|urlencode }}&download=1" title="Download">{{ icon('download')|safe }}</a>
+{% if me.can_change %}<button class="btn small" onclick="moveFile({{ f.key|tojson }})">Move</button>{% endif %}</td></tr>
+{% else %}{% if not b.folders %}<tr><td colspan="5" class="muted">Empty.</td></tr>{% endif %}{% endfor %}</table>
+{% if me.can_change and b.files %}<div class="row" style="margin-top:12px"><button class="btn danger" onclick="delPicked(this)">{{ icon('trash')|safe }} Delete selected</button></div>{% endif %}
+</div>
+<script>
+const PREFIX = {{ b.prefix|jsjson }};
+const up = document.getElementById("up");
+if (up) up.onchange = async () => { const fd = new FormData(); fd.append("prefix", PREFIX); for (const f of up.files) fd.append("files", f);
+  try { const d = await HARP.post("/api/data/upload", fd, true); HARP.toast(d.message); location.reload(); } catch (e) { HARP.toast(e.message, true); } };
+function moveFile(key) { const dst = prompt("Move or rename to (full path):", key); if (dst && dst !== key) HARP.act(document.body, "/api/data/move", {src: key, dst: dst}); }
+function delPicked(btn) { const keys = [...document.querySelectorAll(".pick:checked")].map(c => c.value); if (!keys.length) return;
+  HARP.act(btn, "/api/data/delete", {keys: keys}, "Delete " + keys.length + " file(s)?\n\n" + keys.slice(0, 12).join("\n") + (keys.length > 12 ? "\n…" : "") + "\n\nThe bucket keeps old versions, so NGIS can recover them."); }
+</script>
+{% endblock %}

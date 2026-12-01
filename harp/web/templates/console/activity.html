@@ -1,0 +1,9 @@
+{% extends "console/layout.html" %}
+{% block title %}Activity{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Activity</h1><div class="muted">Everything done through the console, the portal and the job.</div></div>
+<div class="actions"><input type="text" placeholder="Filter" oninput="const q=this.value.toLowerCase();document.querySelectorAll('tr.a').forEach(r=>r.style.display=r.textContent.toLowerCase().includes(q)?'':'none')"></div></div>
+<div class="card"><table><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th></tr>
+{% for a in items %}<tr class="a"><td class="small" style="white-space:nowrap">{{ a.at|when }}</td><td class="small">{{ a.who }}</td><td><b>{{ a.action }}</b> {{ a.subject }}</td><td class="small muted">{{ a.detail }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">Nothing yet.</td></tr>{% endfor %}</table></div>
+{% endblock %}

@@ -1,0 +1,6 @@
+{% extends "portal/layout.html" %}{% from "macros.html" import packages_panel, pill with context %}
+{% block title %}Lot packages{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Lot packages</h1><div class="muted">One provenance package per shipment, ready to download a few minutes after it is asked for.</div></div></div>
+{{ packages_panel(month, months, lots, requests, "/packages", True, "/packages", shipments=shipments, earlier="/packages/earlier") }}
+{% endblock %}

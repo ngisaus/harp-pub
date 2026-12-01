@@ -1,0 +1,33 @@
+{% extends "console/layout.html" %}{% from "macros.html" import pill %}
+{% block title %}Overview{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Overview</h1><div class="muted">Next expected drop: <b>{{ next_month|month_name }}</b></div></div>
+  <div class="actions"><a class="btn" href="/months/{{ next_month }}">{{ icon('upload')|safe }} Upload a drop</a><a class="btn" href="/command">{{ icon('command')|safe }} Command</a></div></div>
+<div class="grid g4">
+  <div class="card stat"><b>{{ "On" if settings.auto_approve else "Off" }}</b><span>Auto-approve clean months</span></div>
+  <div class="card stat"><b>{{ "On" if settings.auto_load else "Off" }}</b><span>Auto-load{% if settings.load_target %} to {{ settings.load_target }}{% endif %}</span></div>
+  <div class="card stat"><b>{{ drafts|length }}</b><span>Draft(s) not committed{% if drafts %}: {{ drafts|join(", ") }}{% endif %}</span></div>
+  <div class="card stat"><b>{{ "Held" if lock else "Free" }}</b><span>State lock</span></div>
+</div>
+<div class="grid g2">
+<div class="card"><h2>Months</h2>
+<table><tr><th>Month</th><th>Submissions</th><th>Latest run</th><th>Library</th></tr>
+{% for b in board %}<tr class="click" onclick="location.href='/months/{{ b.month }}'">
+<td><b>{{ b.month|month_name }}</b></td><td>{{ b.submissions|length }}</td>
+<td>{% if b.run %}{{ pill(b.run.state) }} <span class="muted small">{{ b.run.run[8:] }}</span>{% else %}<span class="muted">none</span>{% endif %}</td>
+<td>{% if b.library %}{{ pill(b.library.state) }}{% else %}<span class="muted">—</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">Nothing yet.</td></tr>{% endfor %}</table>
+<p><a href="/months">All months →</a></p></div>
+<div class="card"><h2>Recent executions</h2>
+<table><tr><th>Started</th><th>What</th><th>Who</th><th>State</th></tr>
+{% for e in executions %}<tr class="click" onclick="location.href='/live/{{ e.id }}'">
+<td class="small">{{ e.started|when }}</td><td class="mono">{{ (e.args or [])|join(" ")|truncate(48) }}</td><td class="small">{{ e.who }}</td>
+<td>{% if e.state == "finished" %}{{ pill("done" if e.exit == 0 else "failed", "exit " ~ e.exit) }}{% else %}{{ pill("running") }}{% endif %}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">None yet.</td></tr>{% endfor %}</table>
+<p><a href="/runs">All runs →</a></p></div>
+</div>
+<div class="card"><h2>Activity</h2>
+<table>{% for a in activity %}<tr><td class="small muted" style="width:170px">{{ a.at|when }}</td><td class="small">{{ a.who }}</td><td><b>{{ a.action }}</b> {{ a.subject }}</td><td class="small muted">{{ a.detail|truncate(90) }}</td></tr>
+{% else %}<tr><td class="muted">Nothing yet.</td></tr>{% endfor %}</table>
+<p><a href="/activity">All activity →</a></p></div>
+{% endblock %}

@@ -1,0 +1,6 @@
+{% extends "console/layout.html" %}{% from "macros.html" import pill, packages_panel with context %}
+{% block title %}Packages{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Lot packages</h1><div class="muted">One provenance package per shipment, made by the job and kept with each request.</div></div></div>
+{{ packages_panel(month, months, lots, requests, "/packages", me.can_change, "/packages", shipments=shipments, earlier="/packages/earlier") }}
+{% endblock %}

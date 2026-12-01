@@ -126,7 +126,7 @@ def read_detections(path: str, log=print) -> list[dict]:
     `geo` column; a GeoJSON carries it properly. Same fields either way.
     """
     from shapely import wkt as shapely_wkt
-    from shapely.geometry import mapping, shape
+    from shapely.geometry import mapping
 
     out = []
     if path.lower().endswith((".geojson", ".json")):
@@ -412,7 +412,6 @@ def enrich(tenure: list[dict], catchments: list[dict], detections: list[dict],
                 owners.sort(key=lambda i: -_weight(feats_in[i], weights))
             for i in owners[:1]:
                 p = feats_in[i].get("properties") or {}
-                others = [feats_in[j] for j in owners[1:]]
                 out.append({"type": "Feature", "geometry": d["geometry"],
                             "properties": {
                     "harp_supplier": p.get("harp_supplier", ""),
@@ -533,6 +532,38 @@ TIER_RANK = {"P1a": 0, "P1b": 1, "P1c": 1, "P1d": 1,
              "P2a": 2, "P2b": 2, "P3a": 3, "P3b": 3, "P4": 4}
 
 
+def _covers(declared, g, feature, broken: dict) -> bool:
+    """Whether a detection lies (half or more) inside a declared area.
+
+    A declared area is the producer's own outline and is never altered
+    (Michael's rule). Some arrive broken - a ring that crosses itself - and
+    GEOS refuses to overlap them ("TopologyException: Ring edge missing",
+    September's first cloud run, 30 Nov). Then the test alone uses a repaired
+    copy, which is thrown away; the outline in the month stays as delivered,
+    and the area is named in the log for the supplier. If even the copy
+    fails, the detection is kept: nothing is dropped on a guess.
+    """
+    def test(d, gg):
+        if gg.geom_type == "Point":
+            return bool(d.contains(gg))
+        area = gg.area
+        return bool(area) and gg.intersection(d).area / area >= 0.5
+    try:
+        return test(declared, g)
+    except Exception as exc:                      # shapely.errors.GEOSException
+        p = (feature.get("properties") or {}) if feature else {}
+        name = str(p.get("harp_id") or p.get("id") or p.get("name") or
+                   "declared area at {:.4f}, {:.4f}".format(
+                       *declared.representative_point().coords[0])
+                   if not declared.is_empty else "an empty declared area")
+        broken.setdefault(name, str(exc).split(":")[-1].strip()[:80])
+        try:
+            from shapely import make_valid
+            return test(make_valid(declared), make_valid(g))
+        except Exception:
+            return False
+
+
 def merge(harvest: list[dict], b_prime: list[dict],
           c_prime: list[dict], log=None) -> list[dict]:
     """One collection for the month, each detection at its strongest tier.
@@ -597,6 +628,7 @@ def merge(harvest: list[dict], b_prime: list[dict],
             from shapely.strtree import STRtree
             shapes = [shape(f["geometry"]) for f in declared]
             tree = STRtree(shapes)
+            broken = {}       # declared areas whose outline GEOS refused
             survivors = []
             for f in kept:
                 try:
@@ -607,12 +639,7 @@ def merge(harvest: list[dict], b_prime: list[dict],
                 covered = False
                 for i in tree.query(g):
                     d = shapes[int(i)]
-                    if g.geom_type == "Point":
-                        covered = d.contains(g)
-                    else:
-                        area = g.area
-                        covered = bool(area) and (
-                            g.intersection(d).area / area >= 0.5)
+                    covered = _covers(d, g, declared[int(i)], broken)
                     if covered:
                         break
                 if covered:
@@ -622,6 +649,14 @@ def merge(harvest: list[dict], b_prime: list[dict],
             kept = survivors
         except ImportError:
             pass
+
+        if broken and log:
+            log("  {} declared area(s) have an outline the overlap test could "
+                "not use as delivered; tested on a repaired copy, the "
+                "delivered outline is kept as is - send back to the "
+                "supplier:".format(len(broken)))
+            for name in sorted(broken)[:20]:
+                log("    {}  ({})".format(name, broken[name]))
 
     built = _drop_built_up(kept, log=log)
     kept = [f for f in kept if id(f) not in built]

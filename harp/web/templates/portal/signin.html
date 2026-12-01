@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block apptitle %}Data portal{% endblock %}
+{% block body %}
+<div class="signin card">
+<h2>Sign in</h2>
+<p class="muted">Use the same account you use for TraceMark.</p>
+{% if "microsoft.com" in cfg.providers %}<button class="btn go" onclick="signIn('microsoft.com')">Sign in with Microsoft</button>{% endif %}
+{% if "google.com" in cfg.providers %}<button class="btn {{ 'go' if 'microsoft.com' not in cfg.providers }}" onclick="signIn('google.com')">Sign in with Google</button>{% endif %}
+{% if "password" in cfg.providers %}<div style="text-align:left;margin-top:16px"><label for="em">Email</label><input type="text" id="em" style="width:100%" autocomplete="username">
+<label for="pw" style="margin-top:8px">Password</label><input type="password" id="pw" style="width:100%" autocomplete="current-password" onkeydown="if(event.key==='Enter')signIn('password')">
+<button class="btn" onclick="signIn('password')">Sign in</button></div>{% endif %}
+<p class="small muted" id="msg" style="margin-top:14px"></p>
+{% if not cfg.firebase_api_key %}<div class="note red">Sign-in is not set up on this deployment (no Firebase key).</div>{% endif %}
+</div>
+{% endblock %}
+{% block scripts %}{% include "portal/firebase.html" %}
+<script>
+const NEXT = {{ next|jsjson }};
+async function finish(user) {
+  const token = await user.getIdToken(true);
+  try { await HARP.post("/session", {token}); location.href = NEXT; }
+  catch (e) { document.getElementById("msg").textContent = e.message; try { await fbAuth.signOut(); } catch (x) {} }
+}
+// Already signed in to Firebase in this browser (an expired hour, a new
+// tab): renew quietly and go back. A refused account is signed out by
+// finish(), so this never loops.
+let tried = false;
+if (window.fbAuth) fbAuth.onAuthStateChanged(u => {
+  if (u && !tried) { tried = true; document.getElementById("msg").textContent = "Signing you back in…"; finish(u); }
+});
+async function signIn(kind) {
+  const msg = document.getElementById("msg"); msg.textContent = "Signing in…";
+  try {
+    let cred;
+    if (kind === "password") cred = await fbAuth.signInWithEmailAndPassword(document.getElementById("em").value.trim(), document.getElementById("pw").value);
+    else {
+      const p = kind === "google.com" ? new firebase.auth.GoogleAuthProvider() : new firebase.auth.OAuthProvider("microsoft.com");
+      {% if cfg.microsoft_tenant %}if (kind === "microsoft.com") p.setCustomParameters({tenant: {{ cfg.microsoft_tenant|jsjson }}});{% endif %}
+      cred = await fbAuth.signInWithPopup(p);
+    }
+    await finish(cred.user);
+  } catch (e) { msg.textContent = (e && e.message) ? e.message.replace(/^Firebase:\s*/, "") : "Sign-in did not complete."; }
+}
+</script>{% endblock %}

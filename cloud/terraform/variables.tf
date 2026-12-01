@@ -19,3 +19,21 @@ variable "tracemark_dataset" {
   type        = string
   default     = "tracemark_integration"
 }
+
+variable "config" {
+  description = "The HARP config the console, portal and job use; its cloud: section holds the access lists."
+  type        = string
+  default     = "harmac-dev"
+}
+
+variable "web" {
+  description = "Deploy the console and portal (needs image_tag)."
+  type        = bool
+  default     = true
+}
+
+variable "firebase_api_key" {
+  description = "Override for the portal's browser key. Empty: HARP's own key (google_apikeys_key.portal)."
+  type        = string
+  default     = ""
+}

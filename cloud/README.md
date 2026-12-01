@@ -4,6 +4,10 @@ HARP runs in Google Cloud as a Cloud Run job. The code is in a container
 image; the data is in a bucket. Each run copies the data down, runs one HARP
 command, and copies back what changed (`harp/cloudrun.py`).
 
+From 0.70.0 the same image also serves the admin console (`harp-console`,
+behind IAP) and the client portal (`harp-portal`, TraceMark's sign-in). Both
+read the bucket and start job executions; neither runs HARP itself.
+
 ## One folder
 
 The `harp` folder holds the code and the data. It runs locally as it always
@@ -51,11 +55,30 @@ library changed (from the Validator-X folder:
     python pack_source.py --cloud
     powershell -ExecutionPolicy Bypass -File .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step build
 
-**4. The job** - set `image_tag` in `tfvars/dev.tfvars` to the version just
-built, then plan (first time: 1 to add; a new version: 1 to change) and apply
-as in step 1.
+**Every new version after the first:** double-click `deploy\deploy.bat`
+(tests, image, `image_tag`, plan, and apply only after you type `yes`).
+Steps 3 and 4 below are what it does.
 
-**5. The data** - the laptop's state into the bucket:
+**4. The job, console and portal** - set `image_tag` in `tfvars/dev.tfvars`
+to the version just built, then `terraform init "-backend-config=tfvars/dev.backend"`
+(0.70.0 adds the google-beta provider; commit the updated lock file), plan,
+read the summary, and apply as in step 1. The first time with the web
+services: the job, two services, two service accounts, the portal's sign-in
+key, IAP, and the grants (about 20 to add, 0 to change, 0 to destroy). A new
+version afterwards: 3 to change (job, console, portal).
+
+The outputs name the console and portal addresses. Console access comes from
+the config's `cloud.console` lists: edit them and apply to change who gets in.
+
+**4a. The portal's sign-in address** - once, after the portal first exists:
+
+    powershell -ExecutionPolicy Bypass -File .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step portaldomain
+
+It prints the identity project's authorised domains before and after, and
+adds only the portal's.
+
+**5. The data** - the laptop's state into the bucket. Refused once the
+portal has committed a drop (the bucket then holds work the laptop does not):
 
     powershell -ExecutionPolicy Bypass -File .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step migrate
 

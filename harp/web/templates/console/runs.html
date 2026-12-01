@@ -1,0 +1,16 @@
+{% extends "console/layout.html" %}{% from "macros.html" import pill %}
+{% block title %}Runs{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Runs</h1><div class="muted">Every run folder HARP has written{% if month %} for {{ month|month_name }} (<a href="/runs">all</a>){% endif %}.</div></div></div>
+<div class="card"><h2>Executions</h2><p class="muted small">Every job the console or portal started, with its log.</p>
+<table><tr><th>Started</th><th>Command</th><th>Who</th><th>State</th></tr>
+{% for e in executions %}<tr class="click" onclick="location.href='/live/{{ e.id }}'"><td class="small">{{ e.started|when }}</td><td class="mono">{{ (e.args or [])|join(" ")|truncate(70) }}</td><td class="small">{{ e.who }}</td>
+<td>{% if e.state == "finished" %}{{ pill("done" if e.exit == 0 else "failed", "exit " ~ e.exit) }}{% else %}{{ pill("running") }}{% endif %}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">None yet.</td></tr>{% endfor %}</table></div>
+<div class="card"><h2>Run folders</h2>
+<table><tr><th>Run</th><th>Month</th><th>State</th><th>Message</th><th>Features</th><th>Library</th></tr>
+{% for r in runs %}<tr class="click" onclick="location.href='/runs/{{ r.run }}'">
+<td class="mono">{{ r.run }}</td><td>{{ r.month }}</td><td>{{ pill(r.state or "unknown") }}</td><td class="small">{{ r.message }}</td>
+<td>{{ "{:,}".format(r.month_features) if r.month_features else "" }}</td><td>{% if r.library_state %}{{ pill(r.library_state) }}{% endif %}</td></tr>
+{% else %}<tr><td colspan="6" class="muted">No runs yet.</td></tr>{% endfor %}</table></div>
+{% endblock %}

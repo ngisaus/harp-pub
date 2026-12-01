@@ -1,14 +1,25 @@
 # HARP in a TraceMark project: the job, its bucket, image store, identity,
-# Fellwatch key and access. The admin console and user portal join this file
-# later. Everything is named harp; nothing of TraceMark's is created or
+# Fellwatch key and access. The admin console and user portal are in web.tf. Everything is named harp; nothing of TraceMark's is created or
 # changed, except one grant on its integration dataset so HARP can load it.
 #
 # The Fellwatch key's value never passes through Terraform: the secret is
 # created empty and the key is added with `setup.ps1 -Step key`.
 
+# Calls are billed to and checked against this project, not whatever quota
+# project the local sign-in (ADC) happens to have: the API Keys API refuses
+# without one.
 provider "google" {
-  project = var.project
-  region  = var.region
+  project               = var.project
+  region                = var.region
+  user_project_override = true
+  billing_project       = var.project
+}
+
+provider "google-beta" {
+  project               = var.project
+  region                = var.region
+  user_project_override = true
+  billing_project       = var.project
 }
 
 locals {

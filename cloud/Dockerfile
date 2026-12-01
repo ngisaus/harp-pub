@@ -1,4 +1,4 @@
-# HARP as a Cloud Run job. Built from the folder `python pack_source.py --cloud`
+# HARP on Cloud Run: the job, the console and the portal, from one image. Built from the folder `python pack_source.py --cloud`
 # writes, where this file sits at the root:
 #
 #     gcloud builds submit harp_cloud_build --tag <image> --project <project>
@@ -24,7 +24,10 @@ COPY . /app
 
 # Editable, so the harp package resolves to /app - config paths and the
 # packaged reference data are found relative to it.
-RUN pip install --no-cache-dir -e ".[gcp,geo,ocr,pdf,xlsx]" google-cloud-storage
+RUN pip install --no-cache-dir -e ".[gcp,geo,ocr,pdf,xlsx,web]"
 
 ENV PYTHONUNBUFFERED=1
+# The job runs the entrypoint with its arguments. The two web services
+# override the command (Terraform sets it):
+#     python -m harp.web console        python -m harp.web portal
 ENTRYPOINT ["python", "-m", "harp.cloudrun"]

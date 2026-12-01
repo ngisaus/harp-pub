@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block apptitle %}Data portal{% endblock %}
+{% block signout %}<br><a href="#" onclick="signOut();return false">Sign out</a>{% endblock %}
+{% block body %}
+<nav class="tabs">
+  <a href="/" class="{{ 'on' if tab == 'submit' }}">{{ icon('upload')|safe }} Send a month</a>
+  <a href="/input" class="{{ 'on' if tab == 'input' }}">{{ icon('months')|safe }} Input data</a>
+  <a href="/packages" class="{{ 'on' if tab == 'packages' }}">{{ icon('package')|safe }} Lot packages</a>
+  {% if cfg.tracemark_url %}<a href="{{ cfg.tracemark_url }}" target="_blank" rel="noopener" style="margin-left:auto">{{ icon('external')|safe }} TraceMark</a>{% endif %}
+</nav>
+<main class="main">{% block main %}{% endblock %}
+<div class="foot">HARP {{ version }} · Questions: <a href="mailto:{{ cfg.support_email }}">{{ cfg.support_email }}</a></div></main>
+{% endblock %}
+{% block scripts %}{% include "portal/firebase.html" %}
+<script>
+// Keep the session cookie fresh while the page is open: the ID token lasts an hour.
+if (window.fbAuth) fbAuth.onIdTokenChanged(async u => { if (u) { try { await HARP.post("/session", {token: await u.getIdToken()}); } catch (e) {} } });
+async function signOut() { try { if (window.fbAuth) await fbAuth.signOut(); } catch (e) {} const d = await HARP.post("/signout", {}); location.href = d.go || "/signin"; }
+</script>{% endblock %}

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}HARP{% endblock %} · {{ cfg.client if cfg else "HARP" }}</title>
+<link rel="icon" href="/static/favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/harp.css?v={{ version }}">
+{% block headextra %}{% endblock %}
+</head>
+<body class="{{ app }}">
+<header class="top">
+  <img class="harp" src="/static/harp.png" alt="HARP">
+  <div class="title">
+    <b>{% block apptitle %}{% endblock %}</b>
+    <span>{{ cfg.client }}{% if cfg.environment %} · <span class="env">{{ cfg.environment }}</span>{% endif %}</span>
+  </div>
+  <div class="right">
+    {% if me %}<div class="who">{{ me.email }}<br><span class="muted">{{ me.role }}</span>{% block signout %}{% endblock %}</div>{% endif %}
+    <img class="client" src="/static/harmac.svg" alt="{{ cfg.client }}">
+    <img class="ngis" src="/static/ngis.png" alt="NGIS">
+  </div>
+</header>
+{% block body %}{% endblock %}
+<div class="toast"></div>
+<script src="/static/harp.js?v={{ version }}"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

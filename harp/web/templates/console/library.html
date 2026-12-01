@@ -1,0 +1,14 @@
+{% extends "console/layout.html" %}{% from "macros.html" import pill %}
+{% block title %}Library{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Library</h1><div class="muted">Months on the shelf, waiting for approval, or in quarantine.</div></div></div>
+<div class="card"><table><tr><th>Month</th><th>State</th><th>Features</th><th>Findings</th><th>Approved by</th><th></th></tr>
+{% for d in months %}<tr><td><a href="/months/{{ d.month }}"><b>{{ d.month|month_name }}</b></a>{% if d.folder != d.month %} <span class="mono small muted">{{ d.folder }}</span>{% endif %}</td>
+<td>{{ pill(d.state) }}</td><td>{{ "{:,}".format(d.features) if d.features else "" }}</td><td>{{ d.findings if d.findings is not none else "" }}</td><td class="small">{{ d.approved_by or "" }}</td>
+<td class="row" style="justify-content:flex-end">
+{% if d.map %}<a class="btn small" href="/view?key={{ d.map|urlencode }}">{{ icon('map')|safe }} Map</a>{% endif %}
+<a class="btn small" href="/data?prefix={{ d.prefix }}">{{ icon('folder')|safe }}</a>
+{% if d.state == "pending" and me.can_change %}<button class="btn small go" onclick="HARP.act(this,'/api/approve',{month:'{{ d.month }}'},'Approve {{ d.month }} onto the shelf?')">{{ icon('check')|safe }} Approve</button>{% endif %}
+{% if d.state in ("pending", "quarantine") and me.can_change %}<button class="btn small danger" onclick="HARP.act(this,'/api/library/discard',{folder:'{{ d.folder }}',state:'{{ d.state }}'},'Discard the {{ d.state }} {{ d.month }} ({{ d.folder }})?\n\nThe month on the shelf is not touched. NGIS can recover a discarded month from the bucket\'s old versions.')">{{ icon('trash')|safe }} Discard</button>{% endif %}
+</td></tr>{% else %}<tr><td colspan="6" class="muted">The library is empty.</td></tr>{% endfor %}</table></div>
+{% endblock %}

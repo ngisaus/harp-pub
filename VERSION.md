@@ -10,6 +10,326 @@ to match the package.
 
 ---
 
+## 0.71.2 — Where a month has got to, in the portal
+
+- **Each month shows its journey: Sent → Processed → Approved → In
+  TraceMark**, with dates and who, on the upload page's "Sent" card and at
+  the top of a month's Input data page. Green done, amber under way or
+  waiting, red held or stopped.
+- **Input data lists where each month stands** in one phrase: "Processing",
+  "Waiting for approval", "Held for review", "Approved, waiting to load",
+  "In TraceMark (DEV, TEST)".
+- Read from what HARP already keeps: the commit, the run, the library and
+  the TraceMark load ledgers (a month is in a target when its batches have
+  been sent there). The ledgers are read once per change and the result kept
+  in `portal/tracemark_months.json`.
+- The library's approval time is now passed to the pages.
+
+---
+
+## 0.71.1 — Drafts that say they are drafts, and a deploy that signs itself in
+
+- **The upload page says the files are a saved draft.** A "Draft, saved"
+  label, and a line saying the files are kept until commit, that anyone
+  with access sees the same draft, and that they can leave and come back.
+  An empty draft says files are saved as soon as they are added.
+- **Who added each file, and when**, under the file's name
+  (`portal/drafts/<month>/meta.json`, kept with the draft and cleared with
+  it).
+- **Clear draft** removes every file of a month's draft after a
+  confirmation, in the portal and the console. Nothing already sent is
+  touched. Recorded in the activity log.
+- **Another month's unfinished draft is pointed out** on the upload page,
+  with its file count and who last added to it.
+- **deploy.ps1 checks both Google sign-ins first** (gcloud's, for the image
+  build, and the application-default one Terraform uses). An expired one
+  opens the browser to sign in again instead of failing at the build.
+
+---
+
+## 0.71.0 — Input data, a month's check after sending, and a review pass
+
+- **"Months" in the portal is now "Input data".** The page lists every month
+  sent: when, by whom, how many drops, how many files, and the check it had.
+  `/months` still works and goes to `/input`.
+- **A month opens to its files and their check.** `/input/<month>` shows the
+  files of one drop (a picker when there were several) and the same
+  readiness check the upload page shows, worked out on the files as sent and
+  kept in `portal/checks/` so it is read rather than redone. The words fit
+  the past ("Everything expected was there", "Sent with warnings", "Sent
+  incomplete"), and nothing on it can be committed. A month sent before the
+  portal is checked too. The console's month page has the same panel.
+- **The portal no longer says "HARP is processing" when the run did not
+  start.** The files are in either way; it now says NGIS will start it.
+- **pack_source 2.7** carries `deploy/`, and only the newest version of each
+  versioned document in `docs/` (older ones, and the HPA1_ forerunners of
+  renamed documents, are history). pytest looks only in `tests/`.
+- **Review pass:** unused imports and variables removed (cli, detect, run,
+  catchments, mills, provenance, producer_geodata, web); two loops in the CLI
+  no longer shadow the `drop` module's name; the headers of `harmac-tst` and
+  `harmac-tm-prd` say they are load targets, not "local development"; the
+  config module's docstring describes the Cloud Run job rather than Cloud
+  Functions. No change to what the pipeline produces.
+- `harmac-dev.yaml`'s PRD identity carries Harmac's Entra tenant id.
+
+---
+
+## 0.70.9 — Maps, Discard, and a portal ready for PRD sign-in
+
+- **Maps have a basemap again, satellite first.** OpenStreetMap's servers
+  refused every tile ("Access blocked"): the pages send no referrer to other
+  sites, which those servers require, and they are not meant for business
+  use anyway. The console's maps now offer Satellite (Esri World Imagery,
+  default), Topographic and Streets (CARTO), each asking for the origin to
+  be sent. Outlines are drawn in colours that read on imagery.
+- **Discard** for a month waiting for approval or in quarantine, on the
+  console's Library page. Never a month on the shelf. Refused while a run
+  holds the state; recorded in the activity log; recoverable from the
+  bucket's old versions.
+- **The portal's sign-in project is one config line.** `cloud.portal.identity`
+  chooses from `identities` (dev, prd); `HARP_PORTAL_IDENTITY` overrides it.
+  `harmac-dev.yaml` carries both: DEV (Google, email) as now, and PRD
+  (Microsoft first, then Google; `microsoft_tenant` to fill in).
+
+---
+
+## 0.70.8 — The shipments list, against the real intake
+
+The first look at the real 16 shipments (30 Nov):
+
+- **Customer is the consignee.** The advice's "Customer" is the mill's
+  selling company - Coastal Pulp & Paper on nearly every sheet. Who the
+  pulp went to is the first line of the ship-to (Hansol, Hankuk, Samwha,
+  Glatfelter, Thilmany). The seller is kept as `seller`.
+- **"Made before the cloud"** for packages made on the laptop. They showed
+  the date they were copied up (today), not when they were made.
+- **Made in: the latest month no later than the shipment.** HAN-266 shipped
+  on 18 August and showed as made in September, because September's lot
+  list names it too and the latest month won (`made_in`).
+
+---
+
+## 0.70.7 — Packages lead with shipments
+
+A provenance package is wanted for a shipment, and the shipment advice is
+the only document that says a lot left the mill. The packages page listed
+a month's production lots instead - September's 67, of which 3 shipped -
+and a shipped lot's own month had to be known to find it (Michael, 30 Nov).
+
+- **Shipments first**, in the portal and the console: every shipment advice
+  in the intake, newest first, with lot, ship date, customer, vessel,
+  destination, the month the lot was made, and its package - downloadable,
+  or **new** (highlighted) if none has been made. Tick and Make packages.
+- Read across every month (a lot made in July can ship in August, its
+  advice filed in September), once, and kept until an advice changes
+  (`portal/shipments.json`). Scanned advices are read by OCR; the laptop's
+  `.ocr.txt` beside a file is used where there is one.
+- Each package is made from the month whose lot list names the lot, one
+  request per month. A lot no lot list names is refused with the way round.
+- **Packages made on the laptop count as made** and download from the page
+  (October's four).
+- **Lots without a shipment** stay available, folded away, for the odd case.
+- **One row per lot**: a lot list has a row per production run, so a lot
+  made over four days was listed four times (ALB-18). Now one line, with
+  its total ADt and its dates.
+
+The first open reads every advice and lot list, which can take a minute;
+after that it is immediate.
+
+`tests/test_web.py`: 4 more tests.
+
+---
+
+## 0.70.6 — Sign-in renews itself; Fellwatch gets whole-month requests
+
+- **An expired portal sign-in renews without a click.** The portal keeps a
+  Firebase ID token, which lasts an hour; a tab left longer said "No access:
+  sign-in did not verify: Token expired" (30 Nov). A sign-in that does not
+  verify now goes to /signin, which renews it from the browser's Firebase
+  session and returns to the page. Someone signed in but not on the list
+  still sees "No access". `auth.Unverified` tells the two apart.
+- **Fellwatch's own batch size.** HARP sent Fellwatch 2 MB batches, the
+  legacy service's setting - September went as 22 requests where other
+  callers send one. `fellwatch_max_submit_mb: 9` (Fellwatch takes 10 MB) and
+  at most 9,000 areas a request (it takes 10,000); `max_submit_mb: 2` stays
+  for the legacy service. `limit_from` picks by the service the run uses.
+- **`deploy\deploy.bat`**: tests, image, image_tag, plan, and apply only
+  after typing yes; red if the plan would destroy anything.
+
+---
+
+## 0.70.5 — A broken declared outline no longer ends a month
+
+September's rehearsal run in the cloud (30 Nov, Fellwatch detection) stopped
+after detection: "GEOSException: TopologyException: Ring edge missing" at
+-123.83, 47.29 - Washington. A detection lying inside an area a producer
+declared is dropped as the same harvest found twice; testing that means
+overlapping the two, and one declared outline has a ring that crosses
+itself, which GEOS will not overlap. The laptop's September never met it:
+legacy detection placed no detection on that outline.
+
+`detect._covers` now runs the test on a repaired copy when the outline as
+delivered is refused. The copy is thrown away: the declared area goes into
+the month exactly as the supplier sent it (Michael's rule), and the run log
+names each such area, to send back to the supplier. If even the copy fails,
+the detection is kept. Valid outlines are tested exactly as before.
+
+Also: a run restarted from the console now updates the drop's record, so
+the portal follows the new run rather than showing the one that failed.
+
+`tests/test_supply_and_window.py`: a self-crossing declared area (the shape
+that raised here). `tests/test_web.py`: the rerun shows in the portal.
+
+---
+
+## 0.70.4 — The readiness panel, from the first rehearsal
+
+From Michael's run through the portal with September's files, 30 Nov:
+
+- **The light says what is wrong, in lists.** "Can go ahead, with a
+  warning" (or "Cannot be processed yet"), then a heading per kind of
+  problem with one dashed line each: Wrong month, Missing, Short, Not used,
+  Already sent.
+- **Already sent is one line**, "19 files already sent in 2026-09/2026-09-001",
+  not nineteen.
+- **Each file says what is wrong with it**, on its own row. The file that
+  carries the dates is the one marked red for a wrong month (before, the
+  month problem showed only on its own line and the file looked amber).
+- **"Not used", not "could not read".** Two PDFs (an FS72 report, the PDF
+  copy of the delivery summary) were shown as unreadable. The drop check had
+  read them fine and found nothing in them it uses; the portal mislabelled
+  that. They are now "not used - HARP does not read this kind of file; it is
+  kept with the drop". The laptop's check says the same of them.
+- **Commit is at the top of the panel**, beside "Readiness".
+- **"Checking your files…"** with a spinner while a drop is read, after an
+  upload or a removal, and Commit is held until it is done.
+- **The execution log has Copy and Download**; Download is the whole log, not
+  the tail the page shows.
+- The sign-in page's email and password boxes are full width.
+- A check saved by an older version is redone, not shown half-read
+  (`CHECK_FORMAT`).
+
+`tests/test_web.py`: 5 more tests.
+
+---
+
+## 0.70.3 — The pipeline's harp commands are ones harp accepts
+
+The first commit through the portal (September, 30 Nov, a rehearsal) started
+its run, which stopped at once: "harp: error: unrecognized arguments:
+--config harmac-dev". `--config` is harp's own switch and must come before
+the subcommand (`harp --config X run ...`); the job put it after, in the
+pipeline's run and auto-approve, in lot packages, and in the console's
+Approve. All now go through `cloudrun.harp_cmd`, which puts it first.
+
+The tests' stand-in for HARP now hands every harp command the job builds to
+harp's real argument parser, so a command harp would refuse fails the tests
+(six would have failed on 0.70.2). One test had been written to expect the
+wrong order; it is corrected.
+
+Also: the live log page drops its "Waiting for the job to start" note once
+the job has started.
+
+---
+
+## 0.70.2 — The console accepts IAP's sign-in
+
+Once IAP let people through, the console refused every request: "IAP
+assertion did not verify: The pyjwt library is not installed". It fetched
+IAP's public keys in JWK form, which google-auth reads only with pyjwt. It
+now fetches the PEM form, which needs only `cryptography` (already in the
+image). A new test signs a token here and runs the real verifier against
+the PEM format, including a wrong audience.
+
+---
+
+## 0.70.1 — The portal's sign-in button works
+
+First deployment, 30 Nov: "Sign in with Google" did nothing. Values put into
+the pages' scripts (the Firebase settings, the return address) went through a
+filter meant for onclick attributes, which HTML-escapes the quotes; inside a
+script block that is a syntax error, so the sign-in script never loaded. A
+new `jsjson` filter writes them as plain JSON, with `<`, `>` and `&` escaped
+so a value cannot end the script. The console's data browser had the same
+fault in its upload button.
+
+`tests/test_web.py`: a new test renders every console and portal page and
+has Node parse every inline script and on-click handler, so a page whose
+script cannot run fails the tests instead of failing silently.
+
+Also: console viewers can be listed one by one (`cloud.console.viewers`), and
+IAP gets its own domain list (`iap_domains`): Google grants a whole domain
+only by its Workspace name, and `ngis.com.au` is an alias of
+`apps.ngis.com.au`. Terraform bills its calls to the project
+(`user_project_override`), which the API Keys API requires.
+
+---
+
+## 0.70.0 — The admin console and the client portal
+
+HARP in the cloud gets its two faces, both served from the job's image and
+both working only through the bucket: they read what the job writes and start
+job executions; neither runs HARP itself.
+
+- **`harp/web/`, new.** `python -m harp.web console` and
+  `python -m harp.web portal`. FastAPI and Jinja, server-rendered, plain JS
+  and CSS, Leaflet carried in the image. Light theme in the HARP, NGIS and
+  Harmac palette.
+- **Console** (behind IAP): overview, months, runs with their maps and logs,
+  live executions, library with approve, lot packages, a data browser that
+  views, downloads, uploads, edits, moves and deletes anything in the bucket,
+  activity, settings (auto-approve, auto-load and its target), load by hand
+  (plan or load DEV/TEST/PRD), and a command box for anything the job can do.
+  Admins change things; NGIS viewers see everything and change nothing (403 on
+  any change, in the app). The signed IAP header is verified; the plain email
+  header is never read. Writes to `state/` are refused while a run holds the
+  lock.
+- **Portal** (TraceMark's own sign-in, unchanged): send a month (upload to a
+  draft, readiness lights from `tools/drop_check.py` plus the portal's own
+  tests, type-to-confirm commit, live progress, link to TraceMark), months
+  (every file sent, opened in a closable viewer), and lot packages (choose
+  lots, download each package when made). A commit becomes the month's next
+  submission folder (`2026-11-002` after `-001`); nothing is overwritten.
+  Red - something the run cannot do without, or files for another month -
+  cannot be committed. Amber can, with a warning: a category short, a file
+  already sent before, a file that could not be read.
+- **`harp/cloudrun.py`**: `load <target> [--from] [--to] [--plan]` exports and
+  loads (or plans) in one execution, so the two cannot run out of order.
+  `HARP_WHO` names who started an execution. Live progress and the pipeline,
+  lot-package and lock-wait changes from earlier today are here too.
+- **`cloud/terraform/web.tf`**: the two services, `harp-console` and
+  `harp-portal` service accounts (the portal writes only `portal/`,
+  `activity/` and the intake), run.developer on the job, IAP on the console
+  with access from the config's `cloud:` lists, and the portal's own browser
+  key for sign-in, so TraceMark's key is left alone.
+- **`cloud/setup.ps1 -Step portaldomain`**: adds the portal's address to the
+  identity project's authorised domains, one entry, nothing else touched.
+  `-Step migrate` now refuses once the portal has committed drops into the
+  bucket (it would delete them), unless `-Force`.
+- **`harmac-dev.yaml`** gains the `cloud:` section. **`pack_source.py` 2.6**
+  carries `harp/web/templates` and `harp/web/static`. `pyproject.toml` gains
+  the `web` extra; the Dockerfile installs it.
+
+`tests/test_web.py`: 29 tests. `tests/test_cloudrun.py`: 16 more.
+
+---
+
+## 0.68.1 — Lot packages read advices from a month's own folder
+
+`harp lot --provenance` looks across the whole intake for shipment advices
+and lot details sheets, but only inside submission folders
+(`2026-05/2026-05-001`). October 2026's files sit directly in `2026-10`, so
+its four advices (HAN-268, HANK-102, HANK-103, SAMW-36) were never read and
+their lot packages came out without order, customer or ship date: the run
+said "12 shipment advice(s)" where there are 16. Both readers now go through
+`cli._intake_drops`, which lists each month's own folder and then its
+submission folders. The TraceMark export was unaffected: it searches the
+intake recursively.
+
+`tests/test_cli_unbound.py`: 2 tests.
+
+---
+
 ## 0.68.0 — A rerun changes only what changed
 
 October was rerun on 25 November with the files Harmac had added to

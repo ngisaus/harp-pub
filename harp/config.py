@@ -1,10 +1,13 @@
 """Configuration loading.
 
-A HARP run is described entirely by a YAML file. The same code runs locally or
-in Cloud Functions - the only difference is which config it is handed.
+A HARP run is described entirely by a YAML file. The same code runs on a
+laptop or as the Cloud Run job - the only difference is which config it is
+handed and, in the cloud, the bucket mounted under it.
 
-    harp/configs/harmac-dev.yaml    paths point at ./data
-    harp/configs/harmac-prd.yaml    paths point at gs://...
+    harp/configs/harmac-dev.yaml     the pipeline, and the cloud: section
+    harp/configs/harmac-tst.yaml     load target: TraceMark TEST
+    harp/configs/harmac-tm-prd.yaml  load target: TraceMark PRD
+    harp/configs/harmac-prd.yaml     an early gs:// sketch, not used
 
 Nothing in the pipeline should branch on "am I local or not". If you find
 yourself wanting to, put it in the config instead.

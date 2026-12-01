@@ -1,0 +1,22 @@
+{% extends "console/layout.html" %}{% from "macros.html" import pill %}
+{% block title %}Command{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Command</h1><div class="muted">Anything HARP can do, as the job's own arguments. It runs in the cloud against the bucket's state.</div></div></div>
+<div class="card">
+<label for="line">Command</label>
+<div class="row"><input type="text" id="line" class="mono" style="flex:1" placeholder="harp library promote --month 2026-10 --who you" onkeydown="if(event.key==='Enter')go.click()">
+{% if me.can_change %}<button class="btn go" id="go" onclick="HARP.act(this,'/api/command',{line:line.value},'Run: '+line.value+' ?')">Run</button>{% endif %}</div>
+<table class="small" style="margin-top:14px">
+<tr><td class="mono">harp run data/intake/monthly/2026-11/2026-11-001 --month 2026-11</td><td>a month, by hand</td></tr>
+<tr><td class="mono">pipeline 2026-11 2026-11-001</td><td>what a commit starts (run, then auto-approve and auto-load if on)</td></tr>
+<tr><td class="mono">harp library promote --month 2026-11 --who you</td><td>approve a month</td></tr>
+<tr><td class="mono">harp lot data/intake/monthly/2026-11 --lot A123 --provenance</td><td>lot packages</td></tr>
+<tr><td class="mono">export 2026-01..2026-11</td><td>build the TraceMark export</td></tr>
+<tr><td class="mono">tracemark plan --config harmac-tst</td><td>what a load would do</td></tr>
+<tr><td class="mono">load harmac-tst --plan</td><td>export and plan in one</td></tr>
+<tr><td class="mono">check data/intake/monthly/2026-11 --fast</td><td>the drop check</td></tr>
+<tr><td class="mono">status</td><td>what the bucket holds</td></tr></table>
+</div>
+<div class="card"><h2>Recent executions</h2><table>{% for e in executions %}<tr class="click" onclick="location.href='/live/{{ e.id }}'"><td class="small">{{ e.started|when }}</td><td class="mono">{{ (e.args or [])|join(" ") }}</td><td class="small">{{ e.who }}</td>
+<td>{% if e.state == "finished" %}{{ pill("done" if e.exit == 0 else "failed", "exit " ~ e.exit) }}{% else %}{{ pill("running") }}{% endif %}</td></tr>{% else %}<tr><td class="muted">None yet.</td></tr>{% endfor %}</table></div>
+{% endblock %}

@@ -1,0 +1,14 @@
+{% extends "console/layout.html" %}{% from "macros.html" import pill %}
+{% block title %}Months{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Months</h1><div class="muted">What came in, what ran, and where each month sits.</div></div>
+<div class="actions"><a class="btn go" href="/months/{{ next_month }}">{{ icon('upload')|safe }} {{ next_month|month_name }}</a>
+<input type="month" onchange="if(this.value)location.href='/months/'+this.value" title="Open another month"></div></div>
+{% if drafts %}<div class="note">Drafts not yet committed: {% for d in drafts %}<a href="/months/{{ d }}">{{ d|month_name }}</a>{{ ", " if not loop.last }}{% endfor %}</div>{% endif %}
+<div class="card"><table><tr><th>Month</th><th>Submissions</th><th>Committed by</th><th>Latest run</th><th>Library</th></tr>
+{% for b in board %}<tr class="click" onclick="location.href='/months/{{ b.month }}'"><td><b>{{ b.month|month_name }}</b></td>
+<td class="mono small">{{ b.submissions|join(", ") }}</td><td class="small">{% for c in b.commits %}{{ c.by }} {{ c.at|when }}<br>{% endfor %}</td>
+<td>{% if b.run %}{{ pill(b.run.state) }} <span class="small muted">{{ b.run.message|truncate(50) }}</span>{% endif %}</td>
+<td>{% if b.library %}{{ pill(b.library.state) }}{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">Nothing yet.</td></tr>{% endfor %}</table></div>
+{% endblock %}

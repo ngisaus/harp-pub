@@ -1,0 +1,10 @@
+{% extends "portal/layout.html" %}{% from "macros.html" import sent_panel, journey %}
+{% block title %}{{ month|month_name }}{% endblock %}
+{% block main %}
+<div class="head"><div><div class="small"><a href="/input">← Input data</a></div><h1>{{ month|month_name }}</h1>
+<div class="muted">The files sent for this month, and the same check they had when they were uploaded.</div></div></div>
+<div class="card"><h2 style="margin:0">Where it is</h2>{{ journey(trip) }}</div>
+{{ sent_panel(month, intake, commits, sub, "/input/" ~ month, "/input/" ~ month ~ "/check?sub=" ~ (sub|urlencode), "openFile") }}
+<div class="modal" id="viewer"><div class="box"><button class="btn small x" onclick="HARP.close('viewer')">✕ Close</button><iframe id="vframe" style="width:100%;height:78vh;border:0"></iframe></div></div>
+<script>function openFile(k){document.getElementById("vframe").src="/view?key="+encodeURIComponent(k);HARP.open("viewer");}</script>
+{% endblock %}

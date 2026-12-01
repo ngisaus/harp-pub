@@ -1,0 +1,1 @@
+{% from "macros.html" import tree %}{{ tree(check) }}{% if check.checked %}<p class="small muted" style="margin-top:10px">Checked {{ check.checked|when }}.</p>{% endif %}

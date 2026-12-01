@@ -1,0 +1,8 @@
+{% extends "console/layout.html" %}
+{% block title %}Edit{% endblock %}
+{% block main %}
+<div class="head"><div><h1 style="font-size:20px">Edit</h1><div class="mono muted small">{{ key }}</div></div>
+<div class="actions"><a class="btn" href="/view?key={{ key|urlencode }}">Cancel</a><button class="btn go" onclick="HARP.post('/api/data/save',{key:{{ key|tojson }},text:document.getElementById('t').value}).then(()=>location.href='/view?key={{ key|urlencode }}').catch(e=>HARP.toast(e.message,true))">Save</button></div></div>
+<div class="note">The bucket keeps the previous version of every file, so a save can be undone by NGIS.</div>
+<textarea id="t" spellcheck="false">{{ text }}</textarea>
+{% endblock %}

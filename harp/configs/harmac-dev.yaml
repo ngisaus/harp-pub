@@ -242,8 +242,12 @@ sources:
     # 25 MB and 10 MB were both accepted and then failed inside the service,
     # on its own connection to BigQuery. The months that have gone through
     # were 1.3 and 1.5 MB, so the working size is somewhere below that - and
-    # more, smaller jobs cost only time.
+    # more, smaller jobs cost only time. That was the legacy service.
     max_submit_mb: 2
+    # Fellwatch takes 10 MB and 10,000 areas a request and has no such
+    # trouble; at 2 MB a month went as 22 requests (30 Nov). Just under its
+    # limit, and never more than 9,000 areas in one.
+    fellwatch_max_submit_mb: 9
     # How far before the declared month detection looks.
     #
     # A chip delivered in May came from a log cut before May. Searching only
@@ -309,3 +313,63 @@ resolution:
   # Apply the completion rule to returned rows rather than in the query - a
   # date predicate forces a full scan of 222,129 blocks.
   apply_completion_rule: true
+
+cloud:
+  # The console and portal (python -m harp.web) and the job's pipeline.
+  # Access lists live here, never in code. Read by harp/web/settings.py.
+  client: Harmac Pacific
+  environment: DEV project
+  timezone: America/Vancouver
+  state_prefix: state
+  export_from: 2026-01
+  console:
+    # Admins change things; anyone at a viewer domain sees everything and
+    # changes nothing. IAP decides who reaches the console at all.
+    admins:
+      - michael.sample@ngis.ie
+      - zafer.balbous@ngis.com.au
+    viewer_domains: [ngis.ie, ngis.com.au, apps.ngis.com.au]
+    # Domains IAP lets through as a whole, by their Google Workspace name:
+    # ngis.com.au is an alias of apps.ngis.com.au, and Google stores the
+    # grant under apps.ngis.com.au whichever is asked for.
+    iap_domains: [ngis.ie, apps.ngis.com.au]
+    viewers: []
+  portal:
+    # TraceMark's own sign-in, unchanged: one of its identity projects,
+    # chosen here. DEV is NGIS's testing; PRD is where Harmac's people have
+    # their accounts. Switching is this one line and a deploy - plus, for
+    # PRD, the portal's address on PRD's authorised domains (James) and a
+    # browser key PRD accepts (terraform var firebase_api_key).
+    identity: dev
+    identities:
+      dev:
+        identity_project: ngis-harmac-tms-dev-uswe1
+        firebase_auth_domain: ngis-harmac-tms-dev-uswe1.firebaseapp.com
+        providers: [google.com, password]
+        tracemark_url: https://harmac-dev.tracemark.com
+      prd:
+        identity_project: ngis-harmac-tms-prd-uswe1
+        firebase_auth_domain: ngis-harmac-tms-prd-uswe1.firebaseapp.com
+        # Harmac's people sign in with Microsoft (their Entra tenant); NGIS
+        # with Google, as in TraceMark PRD.
+        providers: [microsoft.com, google.com]
+        # Harmac's Entra tenant id (public: harmacpacific.com's OpenID
+        # discovery document). Used if the Microsoft app is single-tenant.
+        microsoft_tenant: 972b3a26-cf6b-4b57-ab13-5561a68ece9e
+        tracemark_url: https://harmac.tracemark.com
+    allowed_domains: [harmacpacific.com]
+    allowed: []
+    support_email: michael.sample@ngis.ie
+    max_upload_mb: 200
+  targets:
+    # What the console may load, and the TraceMark app each one feeds.
+    harmac-dev:
+      label: DEV
+      app: https://harmac-dev.tracemark.com
+    harmac-tst:
+      label: TEST
+      app: https://harmac-test.tracemark.com
+    harmac-tm-prd:
+      label: PRD
+      app: https://harmac.tracemark.com
+      access: false       # until James grants harp-runner on PRD

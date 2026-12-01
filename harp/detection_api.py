@@ -512,13 +512,22 @@ def describe(feats: list[dict], log=print) -> dict:
 # to month with who delivered, so the submission is split rather than hoped
 # about.
 MAX_SUBMIT_MB = 10.0
+# Fellwatch's own limits are 10 MB and 10,000 areas a request, and it has
+# none of the legacy service's trouble with large jobs. HARP sent it 2 MB
+# batches anyway (the legacy setting), 22 requests for one month where other
+# callers send one (30 Nov). It gets its own size, just under its limit.
+FELLWATCH_SUBMIT_MB = 9.0
+FELLWATCH_MAX_AREAS = 9000
 
 
 def limit_from(cfg) -> float:
-    """The configured batch size. One helper, because a caller that forgets
-    it silently uses a different limit from the one in the config - which is
-    exactly what `harp detect` did."""
-    return float(_settings(cfg).get("max_submit_mb", MAX_SUBMIT_MB))
+    """The configured batch size for the service the run will use. One
+    helper, because a caller that forgets it silently uses a different limit
+    from the one in the config - which is exactly what `harp detect` did."""
+    s = _settings(cfg)
+    if service_name(cfg) == "fellwatch":
+        return float(s.get("fellwatch_max_submit_mb", FELLWATCH_SUBMIT_MB))
+    return float(s.get("max_submit_mb", MAX_SUBMIT_MB))
 
 
 def _parts_of(feature: dict) -> list:
@@ -533,15 +542,14 @@ def _parts_of(feature: dict) -> list:
 
 
 def split_for_submit(path: str, out_dir: str, max_mb: float = MAX_SUBMIT_MB,
-                     log=print) -> list:
+                     log=print, max_parts: int = 0) -> list:
     """The submission, in as few files as fit under the limit.
 
     Returns [path] unchanged where it already fits. Splitting the union does
     not change what is searched: the parts are the same parts, sent in
     batches.
     """
-    if os.path.getsize(path) / (1024 * 1024) <= max_mb:
-        return [path]
+    small = os.path.getsize(path) / (1024 * 1024) <= max_mb
     with open(path, encoding="utf-8") as fh:
         doc = json.load(fh)
     feats = doc.get("features") or []
@@ -549,6 +557,8 @@ def split_for_submit(path: str, out_dir: str, max_mb: float = MAX_SUBMIT_MB,
     for f in feats:
         parts.extend(_parts_of(f))
         props = props or (f.get("properties") or {})
+    if small and (not max_parts or len(parts) <= max_parts):
+        return [path]
     if len(parts) < 2:
         # One enormous part. Nothing to split on; let the service answer.
         return [path]
@@ -557,7 +567,8 @@ def split_for_submit(path: str, out_dir: str, max_mb: float = MAX_SUBMIT_MB,
     batches, current, size = [], [], 0
     for part in parts:
         n = len(json.dumps(part))
-        if current and size + n > limit:
+        if current and (size + n > limit or
+                        (max_parts and len(current) >= max_parts)):
             batches.append(current)
             current, size = [], 0
         current.append(part)
@@ -582,9 +593,10 @@ def split_for_submit(path: str, out_dir: str, max_mb: float = MAX_SUBMIT_MB,
                                                          for b in batch]}}]},
                       fh)
         out.append(p)
-    log("  {:.1f} MB is over the {:g} MB the service accepts - sent as {} "
-        "batches of the same parts".format(
-            os.path.getsize(path) / (1024 * 1024), max_mb, len(out)))
+    log("  {:.1f} MB, {:,} part(s) - over the {:g} MB{} a request takes, so "
+        "sent as {} batches of the same parts".format(
+            os.path.getsize(path) / (1024 * 1024), len(parts), max_mb,
+            " or {:,} areas".format(max_parts) if max_parts else "", len(out)))
     return out
 
 
@@ -606,7 +618,9 @@ def run(union_path: str, start: str, end: str, out_dir: str,
     keep_batches - they rebuild from the union, which is kept.
     """
     ep = service or _legacy(base, token)
-    paths = split_for_submit(union_path, out_dir, max_mb, log)
+    paths = split_for_submit(union_path, out_dir, max_mb, log,
+                             max_parts=FELLWATCH_MAX_AREAS
+                             if ep.name == "fellwatch" else 0)
     jobs, raws, feats, built_on = [], [], [], []
     for i, p in enumerate(paths, 1):
         if len(paths) > 1:

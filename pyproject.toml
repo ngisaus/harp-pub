@@ -1,6 +1,6 @@
 [project]
 name = "harp"
-version = "0.68.0"
+version = "0.71.2"
 description = "Harvest Area Resolution Pipeline - resolves harvest geometry for EUDR due diligence"
 requires-python = ">=3.10"
 dependencies = [
@@ -38,6 +38,16 @@ pdf = [
 xlsx = [
     "openpyxl>=3.1",        # reading a client's .xlsx export directly
 ]
+web = [
+    # The admin console and the client portal (python -m harp.web).
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "jinja2>=3.1",
+    "python-multipart>=0.0.9",
+    "google-auth>=2.30",
+    "google-cloud-storage>=2.16",
+    "google-cloud-run>=0.10",
+]
 ngis = [
     # Not on PyPI - install from the NGIS index or a git ref.
     # "eudr-clean",
@@ -63,8 +73,14 @@ include = ["harp*"]
 # The reference data ships with the package so a clone works and pip install
 # carries it. Without this a run finds no mill locations and falls back to a
 # circle round a town name, giving no hint that anything is missing.
-harp = ["configs/*.yaml", "reference/*.csv", "reference/*.md"]
+harp = ["configs/*.yaml", "reference/*.csv", "reference/*.md",
+        "web/templates/*.html", "web/templates/*/*.html", "web/static/*",
+        "web/static/leaflet/*", "web/static/leaflet/images/*"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+
+[tool.pytest.ini_options]
+# tools/ holds probes, not tests: pytest looks only here.
+testpaths = ["tests"]

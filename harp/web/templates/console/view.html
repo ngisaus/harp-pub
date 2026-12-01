@@ -1,0 +1,11 @@
+{% extends "console/layout.html" %}{% from "macros.html" import preview_body, leaflet_head with context %}
+{% block title %}{{ name }}{% endblock %}
+{% block headextra %}{% if pv.kind == "map" %}{{ leaflet_head() }}{% endif %}{% endblock %}
+{% block main %}
+<div class="head"><div><h1 style="font-size:20px">{{ name }}</h1><div class="mono muted small">{{ key }} · {{ size_bytes|size }}</div></div>
+<div class="actions"><a class="btn" href="/data?prefix={{ folder|urlencode }}">{{ icon('folder')|safe }} Folder</a>
+<a class="btn" href="/file?key={{ key|urlencode }}&download=1">{{ icon('download')|safe }} Download</a>
+{% if me.can_change and pv.kind in ("text", "map") %}<a class="btn" href="/edit?key={{ key|urlencode }}">Edit</a>{% endif %}
+{% if me.can_change %}<button class="btn danger" onclick="HARP.post('/api/data/delete',{key:{{ key|tojson }}}).then(()=>location.href='/data?prefix={{ folder|urlencode }}').catch(e=>HARP.toast(e.message,true))">{{ icon('trash')|safe }} Delete</button>{% endif %}</div></div>
+<div class="card">{{ preview_body(pv, "/file?key=" ~ key|urlencode) }}</div>
+{% endblock %}

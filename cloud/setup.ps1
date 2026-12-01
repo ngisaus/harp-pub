@@ -7,6 +7,7 @@
 #   .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step key
 #   .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step build
 #   .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step migrate
+#   .\cloud\setup.ps1 -Project ngis-harmac-tms-dev-uswe1 -Step portaldomain
 #
 # `setup` and `job` built the first prototype in ngis-tracemark-eo-dev,
 # before Terraform; they go when that prototype is retired.
@@ -28,14 +29,17 @@
 param(
     [Parameter(Mandatory = $true)] [string] $Project,
     [Parameter(Mandatory = $true)]
-    [ValidateSet("setup", "build", "job", "migrate", "promote", "key")] [string] $Step,
+    [ValidateSet("setup", "build", "job", "migrate", "promote", "key", "portaldomain")] [string] $Step,
     [string] $Region = "us-west1",
     [string] $Tag = "",
     [string] $From = "",
     # migrate: the folder holding the data (data, harp-library,
     # harp-quarantine) - the harp folder itself unless told otherwise.
     # Read only.
-    [string] $Source = "."
+    [string] $Source = ".",
+    # migrate: replace the bucket's state even though the portal has already
+    # committed drops into it.
+    [switch] $Force
 )
 
 $ErrorActionPreference = "Stop"
@@ -155,6 +159,16 @@ switch ($Step) {
         $Src  = (Resolve-Path $Source).Path
         $Hold = Join-Path $env:USERPROFILE "harp-state"
 
+        # Once the portal is in use the bucket holds drops the laptop never
+        # saw, and this step makes the bucket match the laptop - deleting
+        # them. Refused unless asked for with -Force.
+        $ErrorActionPreference = "Continue"
+        $commits = gcloud storage ls "gs://$Bucket/portal/commits/**" --project $Project 2>$null
+        $ErrorActionPreference = "Stop"
+        if ($commits -and -not $Force) {
+            throw "The portal has committed drops into this bucket; migrate would delete them. Nothing done. (-Force to replace the bucket's state anyway.)"
+        }
+
         foreach ($d in "data", "harp-library", "harp-quarantine") {
             if (-not (Test-Path (Join-Path $Src $d))) { throw "$Src has no $d folder - is -Source the harp folder?" }
         }
@@ -190,5 +204,34 @@ switch ($Step) {
         Write-Host ""
         Write-Host "Check it with:" -ForegroundColor Green
         Write-Host "  gcloud run jobs execute harp --region $Region --project $Project --wait --args=status"
+    }
+
+    "portaldomain" {
+        # Adds the portal's address to the identity project's authorised
+        # domains, so TraceMark's sign-in works on the portal page. Reads the
+        # list, adds one entry, writes the list back; nothing else in the
+        # sign-in settings is touched, and only the domain list is printed.
+        $Number = (gcloud projects describe $Project --format="value(projectNumber)")
+        $Domain = "harp-portal-$Number.$Region.run.app"
+        $Token  = (gcloud auth print-access-token)
+        $Url    = "https://identitytoolkit.googleapis.com/admin/v2/projects/$Project/config"
+        $Head   = @{ Authorization = "Bearer $Token"; "X-Goog-User-Project" = $Project }
+        $Config = Invoke-RestMethod -Uri $Url -Headers $Head -Method Get
+        $List   = @($Config.authorizedDomains)
+        Write-Host ""
+        Write-Host "Authorised domains now:" -ForegroundColor Cyan
+        $List | ForEach-Object { Write-Host "  $_" }
+        if ($List -contains $Domain) {
+            Write-Host "$Domain is already there - nothing to do." -ForegroundColor Green
+            return
+        }
+        $Body = @{ authorizedDomains = @($List + $Domain) } | ConvertTo-Json
+        $null = Invoke-RestMethod -Uri "$($Url)?updateMask=authorizedDomains" -Headers $Head -Method Patch -ContentType "application/json" -Body $Body
+        $After = (Invoke-RestMethod -Uri $Url -Headers $Head -Method Get).authorizedDomains
+        Write-Host ""
+        Write-Host "Authorised domains after:" -ForegroundColor Cyan
+        $After | ForEach-Object { Write-Host "  $_" }
+        Write-Host ""
+        Write-Host "Added $Domain." -ForegroundColor Green
     }
 }

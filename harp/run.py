@@ -61,9 +61,9 @@ from . import (assemble, catchments, dates as dates_stage,
                detect as detect_stage, detection_api, gaps as gaps_stage,
                species as species_stage,
                eudr_schema, identify, io, library as library_stage, manifest,
-               mills, package, router)
+               package, router)
 from .resolution import Tier
-from .sources import ften as ften_source, private_marks, producer_geodata
+from .sources import ften as ften_source, private_marks
 
 
 # A polygon larger than this is not behaving like a cut block. BC coastal

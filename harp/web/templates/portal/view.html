@@ -1,0 +1,8 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ name }}</title><link rel="stylesheet" href="/static/harp.css">
+{% from "macros.html" import preview_body, leaflet_head %}{% if pv.kind == "map" %}{{ leaflet_head() }}{% endif %}
+<script src="/static/harp.js"></script></head>
+<body style="background:#fff"><div style="padding:4px 2px">
+<div class="row" style="margin-bottom:10px"><h2 style="margin:0">{{ name }}</h2><span class="muted small">{{ size_bytes|size }}</span>
+<a class="btn small" style="margin-left:auto" href="/file?key={{ key|urlencode }}&download=1">Download</a></div>
+{{ preview_body(pv, "/file?key=" ~ key|urlencode) }}</div></body></html>

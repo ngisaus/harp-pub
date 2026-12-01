@@ -9,8 +9,9 @@ one holding harp/, tools/ and tests/. Unzip it over the repo and commit, or
 send it as it is.
 
 WHAT GOES IN
-    the harp package with its configs and reference data, tools, tests, docs,
-    cloud, and the files at the root - pyproject, README, VERSION, .gitignore.
+    the harp package with its configs and reference data, tools, tests, docs
+    (the newest version of each), cloud, deploy, and the files at the root -
+    pyproject, README, VERSION, .gitignore.
 
 WHAT DOES NOT
     .git, caches and build output; the data folders, the library and the
@@ -28,6 +29,15 @@ Named explicitly rather than by exclusion. A packer that decides what to
 carry by listing what to skip carries whatever it forgot.
 
 VERSION
+    2.7  Carries deploy/ (deploy.bat, deploy.ps1 and their README), which
+         builds and applies a release and had been left out. Carries only
+         the newest version of each versioned document in docs/ (the
+         decisions log, the design, the ingestion schema, ...): the older
+         ones are history, and a reviewer reading v1_12 to v1_19 side by
+         side learns nothing the newest does not say. pytest is told to
+         look only in tests/, so the probes in tools/ are not collected.
+    2.6  Carries the console and portal's pages and assets: everything under
+         harp/web/templates and harp/web/static (HTML, CSS, JS, images).
     2.5  Carries the Terraform in cloud/terraform (.tf, .tfvars, .backend and
          the provider lock file); never the .terraform folder Terraform keeps
          beside it.
@@ -62,7 +72,7 @@ OUT = os.path.join(HERE, "harp_source.zip")
 BUILD = os.path.join(HERE, "harp_cloud_build")
 
 # Folders carried whole, subject to the rules below.
-CARRY_DIRS = ("harp", "tools", "tests", "docs", "cloud")
+CARRY_DIRS = ("harp", "tools", "tests", "docs", "cloud", "deploy")
 
 # Files at the root worth carrying.
 CARRY_ROOT = ("pyproject.toml", "README.md", "VERSION.md", ".gitignore",
@@ -70,7 +80,8 @@ CARRY_ROOT = ("pyproject.toml", "README.md", "VERSION.md", ".gitignore",
 
 # What a file has to look like to be source.
 CARRY_EXT = {".py", ".yaml", ".yml", ".toml", ".md", ".txt", ".cfg", ".ini",
-             ".json", ".pdf", ".ps1", ".tf", ".tfvars", ".backend", ".hcl"}
+             ".json", ".pdf", ".ps1", ".tf", ".tfvars", ".backend", ".hcl",
+             ".bat"}
 
 # Data files that are part of the code base rather than the client's work:
 # the supplier tables the pipeline reads on every run, the pulp group
@@ -81,6 +92,11 @@ CARRY_NAMES = {"supplier_aliases.csv", "supplier_areas.csv",
                "supplier_locations.csv", "supplier_register.csv",
                "supplier_register_template.csv", "species_groups.csv",
                "built_up_areas.geojson", "Dockerfile"}
+
+# The console and portal's pages and assets, carried whole: their file types
+# (.html, .css, .js, .png, .svg, .jpg) are never source anywhere else.
+WEB_ASSETS = (os.path.join("harp", "web", "templates"),
+              os.path.join("harp", "web", "static"))
 
 # Never, wherever they appear.
 SKIP_DIRS = {".git", ".terraform", "__pycache__", ".pytest_cache", ".venv", "venv",
@@ -102,7 +118,7 @@ SKIP_PATTERN = re.compile(r"^\d{4}-\d{2}_run-\d+$")      # 2026-07_run-114328
 SKIP_FILES = re.compile(r"^(tree_map_.*\.txt|harp_source\.zip|harp_repo\.zip"
                         r"|~\$.*)$")
 
-__version__ = "2.5"
+__version__ = "2.7"
 
 MAX_BYTES = 5 * 1024 * 1024
 
@@ -112,12 +128,50 @@ def wanted(root: str, name: str) -> bool:
         return False
     if name in CARRY_NAMES:
         return True
+    rel = os.path.relpath(root, HERE)
+    if any(rel == w or rel.startswith(w + os.sep) for w in WEB_ASSETS):
+        return os.path.getsize(os.path.join(root, name)) <= MAX_BYTES
     if os.path.splitext(name)[1].lower() not in CARRY_EXT:
         return False
     try:
         return os.path.getsize(os.path.join(root, name)) <= MAX_BYTES
     except OSError:
         return False
+
+
+# A versioned document: Name_v1_19.md, Name_v1_9_0.md, Name_v0_2.pdf.
+VERSIONED = re.compile(r"^(?P<stem>.+)_v(?P<ver>\d+(?:_\d+)+)\.(?:md|pdf)$")
+
+
+# Documents renamed when the client's code name gave way to its name: the
+# HPA1_ ones are the early versions of their Harmac_Pacific_ successors.
+RENAMED = (("HPA1_", "Harmac_Pacific_"),)
+
+
+def _family(stem: str, stems) -> str:
+    for old, new in RENAMED:
+        if stem.startswith(old) and new + stem[len(old):] in stems:
+            return new + stem[len(old):]
+    return stem
+
+
+def superseded(folder: str, names) -> set:
+    """The versioned documents in a folder that a newer version replaces,
+    including one whose successor carries a new name. Both the .md and the
+    .pdf of the newest version stay."""
+    found = [(n, VERSIONED.match(n)) for n in names]
+    found = [(n, m.group("stem"), tuple(int(x) for x in
+                                         m.group("ver").split("_")))
+             for n, m in found if m]
+    stems = {s for _n, s, _v in found}
+    newest = {}
+    for n, s, v in found:
+        f = _family(s, stems)
+        # A renamed successor is newer whatever its number says.
+        rank = (0 if f != s else 1, v)
+        newest[f] = max(newest.get(f, rank), rank)
+    return {n for n, s, v in found
+            if (0 if _family(s, stems) != s else 1, v) < newest[_family(s, stems)]}
 
 
 def files():
@@ -133,8 +187,9 @@ def files():
         for root, dirs, fs in os.walk(base):
             dirs[:] = [d for d in dirs
                        if d not in SKIP_DIRS and not SKIP_PATTERN.match(d)]
+            old = superseded(root, fs) if top == "docs" else set()
             for f in sorted(fs):
-                if wanted(root, f):
+                if f not in old and wanted(root, f):
                     path = os.path.join(root, f)
                     yield path, os.path.relpath(path, HERE).replace(os.sep, "/")
 

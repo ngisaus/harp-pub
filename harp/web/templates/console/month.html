@@ -1,0 +1,30 @@
+{% extends "console/layout.html" %}{% from "macros.html" import pill, draft_panel, sent_panel %}
+{% block title %}{{ month }}{% endblock %}
+{% block main %}
+<div class="head"><div><h1>{{ month|month_name }}</h1><div class="muted">{{ submissions|length }} submission(s) · {{ runs|length }} run(s)</div></div>
+<div class="actions">
+{% if me.can_change and submissions %}<select id="sub">{% for s in submissions|reverse %}<option>{{ s }}</option>{% endfor %}</select>
+<button class="btn" onclick="HARP.act(this,'/api/rerun',{month:'{{ month }}',submission:document.getElementById('sub').value},'Run '+document.getElementById('sub').value+' now?')">Run it</button>{% endif %}
+{% for l in library if l.state == "pending" and me.can_change %}<button class="btn go" onclick="HARP.act(this,'/api/approve',{month:'{{ month }}'},'Approve {{ month }} onto the shelf?')">{{ icon('check')|safe }} Approve</button>{% endfor %}
+<a class="btn" href="/runs?month={{ month }}">Runs</a><a class="btn" href="/packages?month={{ month }}">{{ icon('package')|safe }} Packages</a></div></div>
+
+<div class="grid g2">
+<div class="card"><h2>Committed files</h2>
+{% for sub, items in intake %}<h3 style="margin-top:10px">{{ sub or "In the month folder" }}{% for c in commits if c.submission == sub %} <span class="small muted">· {{ c.by }}, {{ c.at|when }}</span> {{ pill(c.light) }}{% endfor %}</h3>
+<table>{% for f in items %}<tr><td><a href="/view?key={{ f.key|urlencode }}">{{ f.key|base }}</a></td><td class="small muted">{{ f.size|size }}</td></tr>{% endfor %}</table>
+{% else %}<p class="muted">Nothing committed for this month.</p>{% endfor %}
+{% if intake %}<p><a href="/data?prefix={{ cfg.state_prefix }}/data/intake/monthly/{{ month }}">{{ icon('folder')|safe }} Open in Data</a></p>{% endif %}</div>
+<div class="card"><h2>Runs and library</h2>
+<table>{% for r in runs %}<tr class="click" onclick="location.href='/runs/{{ r.run }}'"><td class="mono small">{{ r.run }}</td><td>{{ pill(r.state or "unknown") }}</td><td class="small">{{ r.message }}</td></tr>
+{% else %}<tr><td class="muted">No runs yet.</td></tr>{% endfor %}</table>
+{% for l in library %}<p>{{ pill(l.state) }} <span class="mono small">{{ l.folder }}</span>{% if l.features %} · {{ "{:,}".format(l.features) }} features{% endif %} {% if l.map %}<a href="/view?key={{ l.map|urlencode }}">map</a>{% endif %}</p>{% endfor %}
+</div></div>
+
+{% if intake %}<h2 style="margin-top:8px">Sent files and their check</h2>
+{{ sent_panel(month, intake, commits, sub, "/months/" ~ month, "/months/" ~ month ~ "/check?sub=" ~ (sub|urlencode), "openKey") }}
+<script>function openKey(k){location.href="/view?key="+encodeURIComponent(k);}</script>{% endif %}
+
+<h2 style="margin-top:8px">Draft drop</h2>
+<p class="muted">Files uploaded here, by Harmac in the portal or by NGIS on their behalf, wait until someone commits them.</p>
+{{ draft_panel(month, draft, check, "/api/draft/" ~ month, me.can_change, meta) }}
+{% endblock %}

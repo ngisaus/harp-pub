@@ -110,3 +110,21 @@ def test_every_command_binds_the_names_it_reads():
                 if inner.id not in bound and inner.id not in known:
                     bad.append("{}: {}".format(node.name, inner.id))
     assert not bad, "names read but never bound: {}".format(sorted(set(bad)))
+
+
+def test_intake_drops_reads_month_folder_and_submissions(tmp_path):
+    """October 2026's files sit in the month folder itself; earlier months
+    in submission folders. Both must be searched for advices and lot
+    details, or October's lot packages lose their shipment advices."""
+    from harp.cli import _intake_drops
+    (tmp_path / "2026-05" / "2026-05-001").mkdir(parents=True)
+    (tmp_path / "2026-10").mkdir()
+    (tmp_path / "2026-10" / "HAN-268 = HP075361.pdf").write_bytes(b"")
+    (tmp_path / "notes.txt").write_text("not a month")
+    drops = [os.path.relpath(d, tmp_path) for d in _intake_drops(str(tmp_path))]
+    assert drops == ["2026-05", os.path.join("2026-05", "2026-05-001"), "2026-10"]
+
+
+def test_intake_drops_missing_root():
+    from harp.cli import _intake_drops
+    assert _intake_drops("/no/such/intake") == []

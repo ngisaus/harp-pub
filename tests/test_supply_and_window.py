@@ -1250,6 +1250,36 @@ def test_a_detection_inside_a_declared_area_is_dropped():
     assert [-123.0, 49.0] in geoms
 
 
+def test_a_broken_declared_outline_does_not_stop_the_month():
+    """September's first cloud run, 30 Nov: a supplier's declared area in
+    Washington had a ring that crossed itself, and overlapping a detection
+    with it raised GEOS's TopologyException and ended the run. The overlap
+    test now uses a repaired copy; the outline itself is delivered as is and
+    named in the log."""
+    import copy
+    from harp import detect
+
+    bowtie = [[-124.0, 47.0], [-123.8, 47.2], [-123.8, 47.0],
+              [-124.0, 47.2], [-124.0, 47.0]]
+    declared = {"type": "Feature",
+                "properties": {"harp_geometry_kind": "producer_declared",
+                               "harp_tier": "P1d", "harp_id": "WA-DECL-1"},
+                "geometry": {"type": "Polygon", "coordinates": [bowtie]}}
+    before = copy.deepcopy(declared["geometry"])
+    det = {"type": "Feature",
+           "properties": {"harp_geometry_kind": "detected_block",
+                          "harp_tier": "P3b", "harp_supplier": "X"},
+           "geometry": {"type": "Polygon", "coordinates": [[
+               [-123.98, 47.06], [-123.94, 47.06], [-123.94, 47.14],
+               [-123.98, 47.14], [-123.98, 47.06]]]}}
+    lines = []
+    out = detect.merge([declared], [det], [], log=lines.append)
+    assert declared["geometry"] == before            # never altered
+    assert any(f["geometry"] == before for f in out)  # delivered as is
+    assert any("WA-DECL-1" in l for l in lines)      # named for the supplier
+    assert any("send back to the supplier" in l for l in lines)
+
+
 # ──────────────── validation as it is configured to run ────────────────────
 
 def test_the_cleaning_options_are_ones_the_cleaner_accepts():
@@ -2280,3 +2310,33 @@ def test_our_register_is_still_the_register(tmp_path):
         w.writerow(["Supplier", "Code", "Jurisdiction", "Class"])
         w.writerow(["0928548 B.C. Ltd", "0928548", "British Columbia", "A"])
     assert package.classify(str(p)).kind == "supplier_register"
+
+
+def test_fellwatch_gets_its_own_batch_size():
+    """30 Nov: a month went to Fellwatch as 22 requests of 2 MB - the legacy
+    service's setting. Fellwatch takes 10 MB a request."""
+    from types import SimpleNamespace
+    from harp import detection_api
+    cfg = SimpleNamespace(sources={"detection": {
+        "max_submit_mb": 2, "fellwatch_max_submit_mb": 9}})
+    assert detection_api.limit_from(cfg) == 9.0
+    cfg.sources["detection"]["service"] = "legacy"
+    assert detection_api.limit_from(cfg) == 2.0
+
+
+def test_a_batch_never_holds_more_areas_than_fellwatch_takes(tmp_path):
+    import json
+    from harp import detection_api
+    sq = lambda x: [[[x, 0], [x + .5, 0], [x + .5, .5], [x, .5], [x, 0]]]  # noqa: E731
+    doc = {"type": "FeatureCollection", "features": [{
+        "type": "Feature", "properties": {},
+        "geometry": {"type": "MultiPolygon",
+                     "coordinates": [sq(i) for i in range(25)]}}]}
+    path = tmp_path / "u.geojson"
+    path.write_text(json.dumps(doc))
+    out = detection_api.split_for_submit(str(path), str(tmp_path),
+                                         max_mb=9, log=lambda *_: None,
+                                         max_parts=10)
+    sizes = [len(json.load(open(p))["features"][0]["geometry"]["coordinates"])
+             for p in out]
+    assert sizes == [10, 10, 5]

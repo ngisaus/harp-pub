@@ -7,6 +7,11 @@ terraform {
       source  = "hashicorp/google"
       version = "~> 7.0"
     }
+    # Only for the IAP service agent (google_project_service_identity).
+    google-beta = {
+      source  = "hashicorp/google-beta"
+      version = "~> 7.0"
+    }
   }
   # State lives in its own bucket, named in tfvars/<env>.backend.
   backend "gcs" {}

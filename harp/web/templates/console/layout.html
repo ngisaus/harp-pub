@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block apptitle %}HARP console{% endblock %}
+{% block body %}
+<div class="shell">
+  <nav class="nav">
+    {% for key, href, label in [("home","/","Overview"),("months","/months","Months"),("runs","/runs","Runs"),("library","/library","Library"),("package","/packages","Packages"),("data","/data","Data"),("activity","/activity","Activity")] %}
+    <a href="{{ href }}" class="{{ 'on' if nav == key }}">{{ icon(key)|safe }}<span>{{ label }}</span></a>
+    {% endfor %}
+    <div class="sep"></div>
+    <a href="/command" class="{{ 'on' if nav == 'command' }}">{{ icon('command')|safe }}<span>Command</span></a>
+    <a href="/settings" class="{{ 'on' if nav == 'settings' }}">{{ icon('settings')|safe }}<span>Settings</span></a>
+  </nav>
+  <main class="main">
+    {% if lock %}<div class="note amber row">{{ icon('lock')|safe }} A run holds the state{% if lock.execution %} (<a href="/live/{{ lock.execution }}">{{ lock.execution }}</a>){% endif %}{% if lock.started %}, since {{ lock.started|when }}{% endif %}. Changes to state/ wait until it finishes.
+      {% if me.can_change %}<button class="btn small danger" style="margin-left:auto" onclick="HARP.act(this,'/api/lock/clear',{},'Clear the lock? Only do this if that run has died - a live run would then be overwritten.')">Clear lock</button>{% endif %}</div>{% endif %}
+    {% if not me.can_change %}<div class="note">You can see everything here; changes are for HARP admins.</div>{% endif %}
+    {% block main %}{% endblock %}
+    <div class="foot">HARP {{ version }} · {{ cfg.config_name }}</div>
+  </main>
+</div>
+{% endblock %}

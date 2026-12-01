@@ -16,7 +16,6 @@ scheduler attached - which is why there is no separate cloud codepath.
 from __future__ import annotations
 
 import argparse
-import glob
 import sys
 import json
 import os
@@ -982,6 +981,29 @@ def _provenance_profile(cfg) -> str:
                         "reference", "provenance.yaml")
 
 
+def _intake_drops(root: str) -> list:
+    """Every folder in the intake that can hold a drop's files, oldest first.
+
+    Each month's own folder, then its submission folders. A month's files
+    can sit directly in the month folder (October 2026 does) or in a
+    submission folder beneath it (2026-05/2026-05-001). Reading only the
+    submission folders skipped October's four shipment advices, so their lot
+    packages came out without order, customer or ship date.
+    """
+    out: list = []
+    if not os.path.isdir(root):
+        return out
+    for month in sorted(os.listdir(root)):
+        folder = os.path.join(root, month)
+        if not os.path.isdir(folder):
+            continue
+        out.append(folder)
+        out.extend(os.path.join(folder, sub)
+                   for sub in sorted(os.listdir(folder))
+                   if os.path.isdir(os.path.join(folder, sub)))
+    return out
+
+
 def _shipment_advices(cfg, log=print) -> dict:
     """Every shipment advice in the intake, by lot id.
 
@@ -994,19 +1016,12 @@ def _shipment_advices(cfg, log=print) -> dict:
     out: dict = {}
     if not os.path.isdir(root):
         return out
-    for month in sorted(os.listdir(root)):
-        folder = os.path.join(root, month)
-        if not os.path.isdir(folder):
-            continue
-        for sub in sorted(os.listdir(folder)):
-            drop = os.path.join(folder, sub)
-            if not os.path.isdir(drop):
-                continue
-            for item in package.sort_package(drop).get("shipment_advice", []):
-                got = shipment_advice.read(item.path, log=log)
-                lot = str(got.get("lot") or "").strip().upper()
-                if lot:
-                    out.setdefault(lot, got)
+    for folder in _intake_drops(root):
+        for item in package.sort_package(folder).get("shipment_advice", []):
+            got = shipment_advice.read(item.path, log=log)
+            lot = str(got.get("lot") or "").strip().upper()
+            if lot:
+                out.setdefault(lot, got)
     return out
 
 
@@ -1030,18 +1045,11 @@ def _lot_details(cfg, log=print) -> dict:
         return out
     if not os.path.isdir(root):
         return out
-    for month in sorted(os.listdir(root)):
-        folder = os.path.join(root, month)
-        if not os.path.isdir(folder):
-            continue
-        for sub in sorted(os.listdir(folder)):
-            drop = os.path.join(folder, sub)
-            if not os.path.isdir(drop):
-                continue
-            for item in package.sort_package(drop).get("lot_details", []):
-                got = lot_details.read(item.path, log=log)
-                if got.get("lot_id"):
-                    out[str(got["lot_id"]).strip().upper()] = got
+    for folder in _intake_drops(root):
+        for item in package.sort_package(folder).get("lot_details", []):
+            got = lot_details.read(item.path, log=log)
+            if got.get("lot_id"):
+                out[str(got["lot_id"]).strip().upper()] = got
     return out
 
 

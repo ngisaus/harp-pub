@@ -1,0 +1,18 @@
+{% extends "portal/layout.html" %}{% from "macros.html" import draft_panel, pill, journey with context %}
+{% block title %}Send a month{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Send {{ month|month_name }}</h1><div class="muted">Add the month's files, check the readiness lights, then commit.</div></div>
+<div class="actions"><label style="margin:0">Month</label><select onchange="location.href='/?month='+this.value">{% for m in months %}<option value="{{ m }}" {{ 'selected' if m == month }}>{{ m|month_name }}{{ " (expected next)" if loop.first }}</option>{% endfor %}</select></div></div>
+{% if last %}
+<div class="card" id="laststatus"><div class="row"><h2 style="margin:0">Sent {{ last.at|when }}</h2><span class="muted">by {{ last.by }} · {{ last.files|length }} file(s) · {{ last.submission }}</span></div>
+{{ journey(trip) }}
+{% if last.execution %}<div id="watch-{{ last.execution }}" style="margin-top:10px"><div class="row"><b data-state>…</b><span class="muted" data-message></span></div><div class="stages" data-stages></div></div>
+<div id="tmlink" style="display:none" class="note green">Processing is finished. {% if cfg.tracemark_url %}<a href="{{ cfg.tracemark_url }}" target="_blank" rel="noopener">{{ icon('external')|safe }} See it in TraceMark</a> once NGIS has loaded it.{% endif %}</div>
+<script>document.addEventListener("DOMContentLoaded",()=>{const el=document.getElementById("watch-{{ last.execution }}");el.addEventListener("finished",e=>{const m=e.detail.meta||{};if(m.exit===0)document.getElementById("tmlink").style.display="block";});HARP.watch("/api/live/{{ last.execution }}",el,6000);});</script>
+{% else %}<p class="muted">NGIS will start processing shortly.</p>{% endif %}
+</div>
+<p class="muted small">Sending another drop for {{ month|month_name }} adds a correction; the first stays on record. Only do this if something was missing or wrong.</p>
+{% endif %}
+{% for d in others %}<div class="note">{{ d.month|month_name }} has a draft in progress: {{ d.files }} file(s){% if d.by %}, last added {{ d.at|when }} by {{ d.by }}{% endif %}. <a href="/?month={{ d.month }}">Open it</a></div>{% endfor %}
+{{ draft_panel(month, files, check, "/api/draft/" ~ month, True, meta) }}
+{% endblock %}

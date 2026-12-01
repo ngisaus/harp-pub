@@ -1,0 +1,241 @@
+{% macro pill(state, text=None) -%}
+<span class="pill {{ state|light }}">{{ text or state }}</span>
+{%- endmacro %}
+
+{% macro watcher(eid, url, log=True, download="") -%}
+<div class="card" id="watch-{{ eid }}" data-eid="{{ eid }}">
+  <div class="row"><b data-state>…</b><span class="muted" data-message></span></div>
+  <div class="stages" data-stages></div>
+  {% if log %}<div class="logbar">
+    <button class="btn small" onclick="HARP.copyLog(this, document.querySelector('#watch-{{ eid }} [data-log]'))">Copy</button>
+    {% if download %}<a class="btn small" href="{{ download }}">{{ icon('download')|safe }} Download</a>{% endif %}
+  </div>
+  <pre class="log" data-log></pre>{% endif %}
+</div>
+<script>document.addEventListener("DOMContentLoaded",()=>HARP.watch("{{ url }}",document.getElementById("watch-{{ eid }}"),4000));</script>
+{%- endmacro %}
+
+{% macro leaflet_head() -%}
+<link rel="stylesheet" href="/static/leaflet/leaflet.css">
+<script src="/static/leaflet/leaflet.js"></script>
+{%- endmacro %}
+
+{% macro map(id, url) -%}
+<div class="map" id="{{ id }}"><div class="muted" style="padding:20px">Loading map…</div></div>
+<script>
+document.addEventListener("DOMContentLoaded", async () => {
+  const el = document.getElementById("{{ id }}");
+  el.innerHTML = "";
+  const m = L.map(el, {preferCanvas: true}).setView([49.5, -124.5], 7);
+  // Satellite first: harvest areas are judged against the ground. The pages
+  // send no referrer to other sites (Referrer-Policy: same-origin), which
+  // tile servers that check it refuse ("Access blocked", 30 Nov), so each
+  // layer asks for the origin to be sent.
+  const ref = {referrerPolicy: "strict-origin-when-cross-origin", crossOrigin: true};
+  const bases = {
+    "Satellite": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      Object.assign({maxZoom: 19, attribution: "Imagery © Esri, Maxar, Earthstar Geographics"}, ref)),
+    "Topographic": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+      Object.assign({maxZoom: 19, attribution: "© Esri and its data providers"}, ref)),
+    "Streets": L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png",
+      Object.assign({maxZoom: 19, subdomains: "abcd", attribution: "© OpenStreetMap contributors © CARTO"}, ref)),
+  };
+  bases["Satellite"].addTo(m);
+  L.control.layers(bases, null, {position: "topright"}).addTo(m);
+  try {
+    const r = await fetch("{{ url }}", {credentials: "same-origin"});
+    const gj = await r.json();
+    // Bright outlines read on imagery; navy vanished against dark forest.
+    const colour = p => ({detected_block: "#FFD54A", producer_declared: "#8CB751", tenure: "#4FC3F7", search: "#FF8A65"})[String(p.harp_geometry_kind || p.layer || p.kind || "").toLowerCase()] || "#FFD54A";
+    const layer = L.geoJSON(gj, {
+      style: f => ({color: colour(f.properties || {}), weight: 1.5, fillOpacity: .15}),
+      pointToLayer: (f, ll) => L.circleMarker(ll, {radius: 4, color: colour(f.properties || {}), weight: 1.5, fillOpacity: .5}),
+      onEachFeature: (f, l) => {
+        const p = f.properties || {};
+        const keys = Object.keys(p).slice(0, 18);
+        l.bindPopup("<table>" + keys.map(k => `<tr><th>${HARP.esc(k)}</th><td>${HARP.esc(typeof p[k] === "object" ? JSON.stringify(p[k]) : p[k])}</td></tr>`).join("") + "</table>", {maxWidth: 420});
+      }}).addTo(m);
+    if (layer.getBounds().isValid()) m.fitBounds(layer.getBounds(), {padding: [20, 20]});
+    const n = (gj.features || []).length;
+    m.attributionControl.setPrefix(n.toLocaleString() + " feature(s)");
+  } catch (e) { HARP.toast("The map could not be drawn: " + e.message, true); }
+});
+</script>
+{%- endmacro %}
+
+{% macro preview_body(pv, file_url) -%}
+{% if pv.kind == "sheets" %}
+  {% for s in pv.sheets %}
+  <h3 style="margin-top:14px">{{ s.name }}{% if s.cut %} <span class="muted small">(first rows only)</span>{% endif %}</h3>
+  <div class="scroll"><table class="small">{% for r in s.rows %}<tr>{% for c in r %}<td>{{ c }}</td>{% endfor %}</tr>{% endfor %}</table></div>
+  {% endfor %}
+{% elif pv.kind == "text" %}
+  <pre class="log">{{ pv.text }}</pre>{% if pv.cut %}<p class="muted small">Only the start is shown.</p>{% endif %}
+{% elif pv.kind == "map" %}
+  {{ map("viewmap", file_url) }}
+{% elif pv.kind == "inline" %}
+  <iframe src="{{ file_url }}" style="width:100%;height:75vh;border:1px solid var(--line);border-radius:8px"></iframe>
+{% else %}
+  <p class="muted">{{ pv.why }}</p>
+{% endif %}
+{%- endmacro %}
+
+{% macro tree(check) -%}
+{% if check.sent %}{% set words = {"green": "Everything expected was there", "amber": "Sent with warnings", "red": "Sent incomplete", "empty": "No files"} %}
+{% else %}{% set words = {"green": "Everything expected is here", "amber": "Can go ahead, with a warning", "red": "Cannot be processed yet", "empty": "No files yet"} %}{% endif %}
+<div class="light {{ check.light }}"><span class="dot {{ check.light if check.light != 'empty' else 'grey' }}"></span>
+<div>{{ words[check.light] }}
+{% for sec in check.sections|default([]) %}<div class="sec"><div class="sech">{{ sec.heading }}</div>{% for item in sec["items"] %}<div class="seci">– {{ item }}</div>{% endfor %}</div>{% endfor %}
+</div></div>
+{% if check.categories %}<h3 style="margin-top:16px">What the month needs</h3><ul class="tree">
+{% for c in check.categories %}<li><span class="dot {{ c.state }}"></span><div style="flex:1"><span class="lbl">{{ c.label }}</span>
+{% if c.count %} <span class="muted small">· {{ c.count }} file(s){% if c.rows %}, {{ "{:,}".format(c.rows) }} row(s){% endif %}</span>{% endif %}
+<div class="sub">{{ c.note or c.why }}</div></div></li>{% endfor %}</ul>{% endif %}
+{%- endmacro %}
+
+{% macro sent_panel(month, intake, commits, sub, page, check_url, open_file) -%}
+{# One sent drop of a month: its files, and the same check the upload page
+   shows, worked out on the files as they were sent. The check is fetched
+   after the page draws, because the first look at an old month reads
+   every file. #}
+{% set subs = intake|map(attribute=0)|list %}
+{% set c = (commits|selectattr("submission","equalto",sub)|list or [none])[0] %}
+<div class="row" style="margin:6px 0 10px;gap:10px;flex-wrap:wrap">
+{% if subs|length > 1 %}<label style="margin:0">Drop</label><select onchange="location.href='{{ page }}?sub='+encodeURIComponent(this.value)">
+{% for s in subs|reverse %}<option value="{{ s }}" {{ 'selected' if s == sub }}>{{ s or "Sent before the portal" }}</option>{% endfor %}</select>{% endif %}
+<span class="muted small">{% if c %}Sent {{ c.at|when }} by {{ c.by }}{% elif not sub %}Sent before the portal{% else %}{{ sub }}{% endif %}</span></div>
+<div class="grid g2">
+<div class="card"><h2>Files</h2>
+<table>{% for s, items in intake if s == sub %}{% for f in items %}<tr class="click" onclick="{{ open_file }}({{ f.key|tojson }})"><td>{{ icon('file')|safe }} {{ f.key|base }}</td><td class="small muted">{{ f.size|size }}</td></tr>{% endfor %}{% endfor %}</table></div>
+<div class="card"><h2>Check</h2><div id="sentcheck" data-url="{{ check_url }}"><p class="muted"><span class="spin" style="display:inline-block;vertical-align:middle"></span> Checking the files as they were sent…</p></div></div>
+</div>
+<script>
+(async function () {
+  const box = document.getElementById("sentcheck");
+  try {
+    const r = await fetch(box.dataset.url, {credentials: "same-origin"});
+    box.innerHTML = r.ok ? await r.text() : '<p class="muted">The check could not be shown (' + r.status + ').</p>';
+  } catch (e) { box.innerHTML = '<p class="muted">The check could not be shown.</p>'; }
+})();
+</script>
+{%- endmacro %}
+
+{% macro journey(j) -%}
+{# Where a month's drop has got to: sent, processed, approved, in TraceMark. #}
+{% if j %}<div class="journey">{% for st in j.steps %}<div class="jstep {{ st.state }}"><span class="jdot"></span>
+<div class="jlabel">{{ st.label }}</div><div class="jnote">{{ st.note }}</div>{% if st.when %}<div class="jnote">{{ st.when|when }}</div>{% endif %}</div>{% endfor %}</div>{% endif %}
+{%- endmacro %}
+
+{% macro journey_pill(j) -%}
+{% if j %}<span class="pill {{ j.status[1] }}">{{ j.status[0] }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro draft_panel(month, files, check, api, can, meta={}) -%}
+<div class="grid g2">
+<div class="card"><div class="row" style="margin-bottom:6px"><h2 style="margin:0">Files</h2>
+{% if files %}<span class="pill green" style="margin-left:8px">Draft, saved</span>
+{% if can %}<button class="btn small danger" style="margin-left:auto" onclick="draftBusy();HARP.act(this,'{{ api }}/clear',{},'Clear the draft for {{ month|month_name }}? All {{ files|length }} file(s) are removed. Nothing already sent is touched.')">{{ icon('trash')|safe }} Clear draft</button>{% endif %}{% endif %}</div>
+{% if files %}<p class="muted small" style="margin:0 0 10px">Your files are kept until you commit. You can leave and come back at any time; anyone with access sees the same draft.</p>
+{% elif can %}<p class="muted small" style="margin:0 0 10px">Files are saved as a draft as soon as they are added. Nothing is processed until you commit.</p>{% endif %}
+{% if can %}<div class="drop" id="drop" onclick="document.getElementById('pick').click()">{{ icon('upload')|safe }} Drop files here, or click to choose<br><span class="small">Spreadsheets, PDFs, GeoJSON and the like. Add as many as you need.</span></div>
+<input type="file" id="pick" multiple hidden>{% endif %}
+<table style="margin-top:12px">{% for f in files %}{% set n = f.key|base %}
+{% set row = (check.files|selectattr("file","equalto",n)|list or [none])[0] %}
+{% set m = (check.marks|default({})).get(n) %}
+{% set who = (meta or {}).get(n) %}
+<tr><td><span class="dot {{ m.state if m else (row.state if row else 'grey') }}"></span> {{ n }}<div class="small muted">{{ row.label if row else "" }}{% if row and row.rows %} · {{ "{:,}".format(row.rows) }} rows{% endif %}{% if who %}{{ " · " if row else "" }}added {{ who.at|when }} by {{ who.by }}{% endif %}</div>{% if m %}<div class="small" style="color:var(--{{ m.state }})">{{ m.why }}</div>{% endif %}</td><td class="small muted">{{ f.size|size }}</td>
+<td>{% if can %}<button class="btn small danger" title="Remove" onclick="draftBusy();HARP.act(this,'{{ api }}/remove',{name:{{ n|tojson }}})">{{ icon('trash')|safe }}</button>{% endif %}</td></tr>
+{% else %}<tr><td class="muted">Nothing added yet.</td></tr>{% endfor %}</table></div>
+<div class="card"><div class="row" style="margin-bottom:12px"><h2 style="margin:0">Readiness</h2>
+{% if can %}<button class="btn go" id="commitbtn" style="margin-left:auto" {{ '' if check.can_commit else 'disabled' }} onclick="HARP.open('commitbox')">{{ icon('check')|safe }} Commit {{ month|month_name }}</button>{% endif %}</div>
+{% if can and files %}<p class="muted small" id="commithint" style="margin:-4px 0 10px">{% if check.light == "red" %}Fix what is red first.{% elif check.light == "amber" %}You can commit; the result will be thinner.{% else %}Ready to commit.{% endif %}</p>{% endif %}
+<div id="readybox">{{ tree(check) }}</div>
+</div></div>
+<div class="modal" id="commitbox"><div class="box narrow"><button class="btn small x" onclick="HARP.close('commitbox')">✕</button>
+<h2>Commit {{ month|month_name }}?</h2>
+<div class="note amber"><b>This cannot be undone.</b> Once committed, these {{ files|length }} file(s) become the drop for {{ month|month_name }} and processing starts. A correction is sent as a new drop, and the first stays on record.</div>
+{% if check.light == "amber" %}<div class="note">Some things are short or flagged. HARP will process it, and the result will be thinner where they are.</div>{% endif %}
+<label for="typed">Type <b>{{ month }}</b> to confirm</label>
+<input type="text" id="typed" autocomplete="off" style="width:100%" oninput="document.getElementById('dogo').disabled=this.value.trim()!=='{{ month }}'">
+<div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn" onclick="HARP.close('commitbox')">Cancel</button>
+<button class="btn go" id="dogo" disabled onclick="HARP.act(this,'{{ api }}/commit',{typed:document.getElementById('typed').value})">Commit and process</button></div></div></div>
+<script>
+// While the files are being read: a page that sits still for a minute looks
+// broken, so say what it is doing.
+function draftBusy() {
+  const box = document.getElementById("readybox");
+  if (box) box.innerHTML = '<div class="light empty"><span class="spin"></span><div>Checking your files…<div class="small" style="font-weight:400">Each spreadsheet and PDF is read in turn. A full month can take a minute or two.</div></div></div>';
+  const drop = document.getElementById("drop");
+  if (drop) drop.innerHTML = "Checking your files…";
+  const btn = document.getElementById("commitbtn");
+  if (btn) btn.disabled = true;
+}
+</script>
+{% if can %}<script>
+(() => {
+  const drop = document.getElementById("drop"), pick = document.getElementById("pick");
+  async function send(files) {
+    if (!files.length) return;
+    const fd = new FormData(); for (const f of files) fd.append("files", f);
+    drop.innerHTML = "Uploading " + files.length + " file(s)…";
+    try { const d = await HARP.post("{{ api }}/upload", fd, true); HARP.toast(d.message); draftBusy(); location.reload(); }
+    catch (e) { HARP.toast(e.message, true); setTimeout(() => location.reload(), 2500); }
+  }
+  pick.onchange = () => send(pick.files);
+  ["dragenter","dragover"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave","drop"].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", e => send(e.dataTransfer.files));
+})();
+</script>{% endif %}
+{%- endmacro %}
+
+{% macro packages_panel(month, months, lots, requests, base, can, download, shipments=[], earlier="") -%}
+{% set pending = requests|selectattr("result.state","in",["queued","making"])|list %}
+<div class="card"><div class="row" style="margin-bottom:6px"><h2 style="margin:0">Shipments</h2>
+<span class="muted small">{{ shipments|length }} shipment advice(s) in the intake{% set new = shipments|rejectattr("package")|list %}{% if new %} · <b>{{ new|length }} without a package</b>{% endif %}</span>
+{% if can %}<button class="btn go" style="margin-left:auto" onclick="askShipments(this)">{{ icon('package')|safe }} Make packages</button>{% endif %}</div>
+<p class="muted small" style="margin:0 0 10px">One package per shipment. Tick the shipments, then Make packages; each is checked before it is offered for download.</p>
+<div class="scroll" style="max-height:55vh"><table><tr><th>{% if can %}<input type="checkbox" title="All without a package" onchange="document.querySelectorAll('.ship[data-new=\'1\']').forEach(c=>c.checked=this.checked)">{% endif %}</th><th>Lot</th><th>Shipped</th><th>Customer</th><th>Vessel</th><th>Destination</th><th>Made in</th><th>Package</th></tr>
+{% for sh in shipments %}<tr{% if not sh.package %} style="background:var(--green-bg)"{% endif %}>
+<td>{% if can %}<input type="checkbox" class="ship" value="{{ sh.lot }}" data-new="{{ '0' if sh.package else '1' }}" {{ 'disabled title="No lot list names this lot"' if not sh.month }}>{% endif %}</td>
+<td class="mono"><b>{{ sh.lot }}</b></td><td class="small">{{ sh.ship_date or "" }}</td><td class="small">{{ sh.customer or "" }}</td>
+<td class="small">{{ sh.voyage_code or "" }}</td><td class="small">{{ (sh.ship_to or "")|truncate(40) }}</td><td class="small">{{ sh.month|month_name if sh.month else "not in a lot list" }}</td>
+<td class="small">{% if sh.package %}{% if sh.package.by == "request" %}<a href="{{ download }}/{{ sh.package.id }}/{{ sh.lot }}">{{ icon('download')|safe }} {{ sh.package.at|when }}</a>{% elif earlier %}<a href="{{ earlier }}/{{ sh.lot }}" title="Made on the laptop, before HARP moved to the cloud">{{ icon('download')|safe }} made before the cloud</a>{% else %}made before the cloud{% endif %}{% else %}<b style="color:var(--green-strong)">new</b>{% endif %}</td></tr>
+{% else %}<tr><td colspan="8" class="muted">No shipment advices in the intake yet.</td></tr>{% endfor %}</table></div></div>
+
+<div class="grid g2">
+<div class="card"><h2>Requests</h2>
+<table><tr><th>Asked</th><th>Month</th><th>Lots</th><th>State</th></tr>
+{% for r in requests %}<tr><td class="small">{{ r.at|when }}<div class="muted">{{ r.by }}</div></td><td>{{ r.month }}</td>
+<td class="small">{% for lot in r.lots %}{% set res = (r.result.lots or {}).get(lot) %}
+{% if res and res.ok %}<a href="{{ download }}/{{ r.id }}/{{ lot }}">{{ icon('download')|safe }} {{ lot }}</a>{% elif res %}<span title="{{ res.why }}" style="color:var(--red)">{{ lot }} ✕</span>{% else %}{{ lot }}{% endif %}{{ " " }}{% endfor %}</td>
+<td>{{ pill(r.result.state or "queued") }}{% if r.result.why %}<div class="small muted">{{ r.result.why }}</div>{% endif %}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">None yet.</td></tr>{% endfor %}</table></div>
+
+<details class="card" style="padding:0"><summary style="padding:18px 20px;cursor:pointer"><b>Lots without a shipment</b> <span class="muted small">- for the odd case: any lot, by the month it was made</span></summary>
+<div style="padding:0 20px 18px">
+<div class="row" style="margin-bottom:10px"><select onchange="location.href='{{ base }}?month='+this.value">{% for m in months %}<option value="{{ m }}" {{ 'selected' if m == month }}>{{ m|month_name }}</option>{% endfor %}</select>
+<input type="text" placeholder="Filter" oninput="const q=this.value.toLowerCase();document.querySelectorAll('tr.lotrow').forEach(r=>r.style.display=r.textContent.toLowerCase().includes(q)?'':'none')" style="margin-left:auto"></div>
+{% if lots %}<div class="scroll" style="max-height:40vh"><table><tr><th></th><th>Lot</th><th>Made</th><th>ADt</th><th>Spec</th></tr>
+{% for l in lots %}<tr class="lotrow"><td><input type="checkbox" class="lot" value="{{ l.id }}"></td><td class="mono">{{ l.id }}</td><td class="small">{{ l.made }}</td><td>{{ l.adt }}</td><td class="small">{{ l.spec }}</td></tr>{% endfor %}</table></div>
+{% else %}<p class="muted">No lot list could be read for this month.</p>{% endif %}
+<label style="margin-top:12px">Or type lot ids, separated by spaces or commas</label><input type="text" id="typedlots" style="width:100%">
+{% if can %}<div class="row" style="margin-top:12px"><button class="btn" onclick="askPackages(this)">{{ icon('package')|safe }} Make packages for these lots</button></div>{% endif %}
+</div></details>
+</div>
+<script>
+async function askShipments(btn) {
+  const lots = [...document.querySelectorAll(".ship:checked")].map(c => c.value);
+  if (!lots.length) { HARP.toast("Tick at least one shipment", true); return; }
+  HARP.act(btn, "/api/shipments/package", {lots: lots}, "Make packages for " + lots.length + " shipment(s)?\n\n" + lots.join(", "));
+}
+async function askPackages(btn) {
+  const picked = [...document.querySelectorAll(".lot:checked")].map(c => c.value);
+  const typed = document.getElementById("typedlots").value.split(/[\s,;]+/).filter(Boolean);
+  const lots = [...new Set(picked.concat(typed))];
+  if (!lots.length) { HARP.toast("Choose at least one lot", true); return; }
+  HARP.act(btn, "/api/packages", {month: "{{ month }}", lots: lots}, "Make packages for " + lots.length + " lot(s)?");
+}
+{% if pending %}setTimeout(() => location.reload(), 15000);{% endif %}
+</script>
+{%- endmacro %}

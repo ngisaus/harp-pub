@@ -1,0 +1,26 @@
+{% extends "console/layout.html" %}
+{% block title %}Settings{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Settings</h1><div class="muted">What HARP does on its own after a drop is committed. Both are off unless turned on.</div></div></div>
+<div class="grid g2">
+<div class="card"><h2>After a commit</h2>
+<label class="switch"><input type="checkbox" id="aa" {{ 'checked' if s.auto_approve }} {{ '' if me.can_change else 'disabled' }}> <span><b>Auto-approve</b> a month that comes through clean. A month with anything in quarantine always waits for a person.</span></label>
+<label class="switch"><input type="checkbox" id="al" {{ 'checked' if s.auto_load }} {{ '' if me.can_change else 'disabled' }}> <span><b>Auto-load</b> to TraceMark after an approval. Changed shipments are still held for a person.</span></label>
+<label for="lt">Load target</label><select id="lt" {{ '' if me.can_change else 'disabled' }}><option value="">—</option>
+{% for t in cfg.targets %}<option value="{{ t.config }}" {{ 'selected' if t.config == s.load_target }} {{ '' if t.access else 'disabled' }}>{{ t.label }} ({{ t.config }}){{ '' if t.access else ' - no access yet' }}</option>{% endfor %}</select>
+<label for="ef" style="margin-top:10px">Export from</label><input type="month" id="ef" value="{{ s.export_from }}" {{ '' if me.can_change else 'disabled' }}>
+{% if me.can_change %}<div style="margin-top:16px"><button class="btn go" onclick="HARP.act(this,'/api/settings',{auto_approve:aa.checked,auto_load:al.checked,load_target:lt.value,export_from:ef.value})">Save</button></div>{% endif %}
+{% if s.updated %}<p class="small muted">Last changed {{ s.updated|when }} by {{ s.updated_by }}.</p>{% endif %}
+</div>
+<div class="card"><h2>Load by hand</h2>
+<p class="muted small">Exports the months and loads one target, in one job. Plan first: it changes nothing in TraceMark.</p>
+<div class="row"><select id="tg">{% for t in cfg.targets %}<option value="{{ t.config }}" {{ '' if t.access else 'disabled' }}>{{ t.label }}{{ '' if t.access else ' (no access yet)' }}</option>{% endfor %}</select>
+<input type="month" id="lf" value="{{ s.export_from }}" title="From"><input type="month" id="lto" title="To (blank: this month)"></div>
+{% if me.can_change %}<div class="row" style="margin-top:12px"><button class="btn" onclick="HARP.act(this,'/api/load',{target:tg.value,plan:true,from:lf.value,to:lto.value})">Plan</button>
+<button class="btn go" onclick="HARP.act(this,'/api/load',{target:tg.value,plan:false,from:lf.value,to:lto.value},'Load '+tg.options[tg.selectedIndex].text+' now? This writes to TraceMark.')">Load</button></div>{% endif %}
+<h3 style="margin-top:18px">Targets</h3><table>{% for t in cfg.targets %}<tr><td><b>{{ t.label }}</b></td><td class="mono small">{{ t.config }}</td><td>{% if t.app %}<a href="{{ t.app }}" target="_blank" rel="noopener">{{ icon('external')|safe }} TraceMark</a>{% endif %}</td><td>{{ '' if t.access else 'no access yet' }}</td></tr>{% endfor %}</table>
+</div></div>
+<div class="card"><h2>Who has access</h2><div class="grid g2">
+<div><h3>Console admins</h3><p class="mono small">{{ cfg.admins|join(", ") or "none" }}</p><h3>Console viewers</h3><p class="mono small">anyone at {{ cfg.viewer_domains|join(", ") or "nobody" }}</p></div>
+<div><h3>Portal</h3><p class="mono small">anyone at {{ cfg.portal_domains|join(", ") or "—" }}{% if cfg.portal_allowed %}, and {{ cfg.portal_allowed|join(", ") }}{% endif %}</p><p class="small muted">Set in the config's cloud: section ({{ cfg.config_name }}).</p></div></div></div>
+{% endblock %}

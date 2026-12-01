@@ -44,7 +44,6 @@ true circle on the ground rather than a distorted one in degrees.
 from __future__ import annotations
 
 import csv
-import json
 import os
 import re
 import time
