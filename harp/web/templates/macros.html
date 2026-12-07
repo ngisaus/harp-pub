@@ -195,12 +195,12 @@ function draftBusy() {
 <span class="muted small">{{ shipments|length }} shipment advice(s) in the intake{% set new = shipments|rejectattr("package")|list %}{% if new %} · <b>{{ new|length }} without a package</b>{% endif %}</span>
 {% if can %}<button class="btn go" style="margin-left:auto" onclick="askShipments(this)">{{ icon('package')|safe }} Make packages</button>{% endif %}</div>
 <p class="muted small" style="margin:0 0 10px">One package per shipment. Tick the shipments, then Make packages; each is checked before it is offered for download.</p>
-<div class="scroll" style="max-height:55vh"><table><tr><th>{% if can %}<input type="checkbox" title="All without a package" onchange="document.querySelectorAll('.ship[data-new=\'1\']').forEach(c=>c.checked=this.checked)">{% endif %}</th><th>Lot</th><th>Shipped</th><th>Customer</th><th>Vessel</th><th>Destination</th><th>Made in</th><th>Package</th></tr>
+<div class="scroll" style="max-height:55vh"><table><tr><th>{% if can %}<input type="checkbox" title="All without a package" onchange="document.querySelectorAll('.ship[data-new=\'1\']').forEach(c=>c.checked=this.checked)">{% endif %}</th><th class="sort">Lot</th><th class="sort">Shipped</th><th class="sort">Customer</th><th class="sort">Vessel</th><th class="sort">Destination</th><th class="sort">Made in</th><th class="sort">Package</th></tr>
 {% for sh in shipments %}<tr{% if not sh.package %} style="background:var(--green-bg)"{% endif %}>
 <td>{% if can %}<input type="checkbox" class="ship" value="{{ sh.lot }}" data-new="{{ '0' if sh.package else '1' }}" {{ 'disabled title="No lot list names this lot"' if not sh.month }}>{% endif %}</td>
 <td class="mono"><b>{{ sh.lot }}</b></td><td class="small">{{ sh.ship_date or "" }}</td><td class="small">{{ sh.customer or "" }}</td>
-<td class="small">{{ sh.voyage_code or "" }}</td><td class="small">{{ (sh.ship_to or "")|truncate(40) }}</td><td class="small">{{ sh.month|month_name if sh.month else "not in a lot list" }}</td>
-<td class="small">{% if sh.package %}{% if sh.package.by == "request" %}<a href="{{ download }}/{{ sh.package.id }}/{{ sh.lot }}">{{ icon('download')|safe }} {{ sh.package.at|when }}</a>{% elif earlier %}<a href="{{ earlier }}/{{ sh.lot }}" title="Made on the laptop, before HARP moved to the cloud">{{ icon('download')|safe }} made before the cloud</a>{% else %}made before the cloud{% endif %}{% else %}<b style="color:var(--green-strong)">new</b>{% endif %}</td></tr>
+<td class="small">{{ sh.voyage_code or "" }}</td><td class="small">{{ (sh.ship_to or "")|truncate(40) }}</td><td class="small" data-sort="{{ sh.month or '' }}">{{ sh.month|month_name if sh.month else "not in a lot list" }}</td>
+<td class="small" data-sort="{{ (sh.package.at or '0') if sh.package else '' }}">{% if sh.package %}{% if sh.package.by == "request" %}<a href="{{ download }}/{{ sh.package.id }}/{{ sh.lot|urlencode }}">{{ icon('download')|safe }} {{ sh.package.at|when }}</a>{% elif earlier %}<a href="{{ earlier }}/{{ sh.lot|urlencode }}" title="Made on the laptop, before HARP moved to the cloud">{{ icon('download')|safe }} made before the cloud</a>{% else %}made before the cloud{% endif %}{% else %}<b style="color:var(--green-strong)">new</b>{% endif %}</td></tr>
 {% else %}<tr><td colspan="8" class="muted">No shipment advices in the intake yet.</td></tr>{% endfor %}</table></div></div>
 
 <div class="grid g2">
@@ -208,7 +208,7 @@ function draftBusy() {
 <table><tr><th>Asked</th><th>Month</th><th>Lots</th><th>State</th></tr>
 {% for r in requests %}<tr><td class="small">{{ r.at|when }}<div class="muted">{{ r.by }}</div></td><td>{{ r.month }}</td>
 <td class="small">{% for lot in r.lots %}{% set res = (r.result.lots or {}).get(lot) %}
-{% if res and res.ok %}<a href="{{ download }}/{{ r.id }}/{{ lot }}">{{ icon('download')|safe }} {{ lot }}</a>{% elif res %}<span title="{{ res.why }}" style="color:var(--red)">{{ lot }} ✕</span>{% else %}{{ lot }}{% endif %}{{ " " }}{% endfor %}</td>
+{% if res and res.ok %}<a href="{{ download }}/{{ r.id }}/{{ lot|urlencode }}">{{ icon('download')|safe }} {{ lot }}</a>{% elif res %}<span title="{{ res.why }}" style="color:var(--red)">{{ lot }} ✕</span>{% else %}{{ lot }}{% endif %}{{ " " }}{% endfor %}</td>
 <td>{{ pill(r.result.state or "queued") }}{% if r.result.why %}<div class="small muted">{{ r.result.why }}</div>{% endif %}</td></tr>
 {% else %}<tr><td colspan="4" class="muted">None yet.</td></tr>{% endfor %}</table></div>
 
@@ -216,10 +216,10 @@ function draftBusy() {
 <div style="padding:0 20px 18px">
 <div class="row" style="margin-bottom:10px"><select onchange="location.href='{{ base }}?month='+this.value">{% for m in months %}<option value="{{ m }}" {{ 'selected' if m == month }}>{{ m|month_name }}</option>{% endfor %}</select>
 <input type="text" placeholder="Filter" oninput="const q=this.value.toLowerCase();document.querySelectorAll('tr.lotrow').forEach(r=>r.style.display=r.textContent.toLowerCase().includes(q)?'':'none')" style="margin-left:auto"></div>
-{% if lots %}<div class="scroll" style="max-height:40vh"><table><tr><th></th><th>Lot</th><th>Made</th><th>ADt</th><th>Spec</th></tr>
+{% if lots %}<div class="scroll" style="max-height:40vh"><table><tr><th></th><th class="sort">Lot</th><th class="sort">Made</th><th class="sort">ADt</th><th class="sort">Spec</th></tr>
 {% for l in lots %}<tr class="lotrow"><td><input type="checkbox" class="lot" value="{{ l.id }}"></td><td class="mono">{{ l.id }}</td><td class="small">{{ l.made }}</td><td>{{ l.adt }}</td><td class="small">{{ l.spec }}</td></tr>{% endfor %}</table></div>
 {% else %}<p class="muted">No lot list could be read for this month.</p>{% endif %}
-<label style="margin-top:12px">Or type lot ids, separated by spaces or commas</label><input type="text" id="typedlots" style="width:100%">
+<label style="margin-top:12px">Or type lot ids, separated by commas</label><input type="text" id="typedlots" style="width:100%">
 {% if can %}<div class="row" style="margin-top:12px"><button class="btn" onclick="askPackages(this)">{{ icon('package')|safe }} Make packages for these lots</button></div>{% endif %}
 </div></details>
 </div>
@@ -231,7 +231,7 @@ async function askShipments(btn) {
 }
 async function askPackages(btn) {
   const picked = [...document.querySelectorAll(".lot:checked")].map(c => c.value);
-  const typed = document.getElementById("typedlots").value.split(/[\s,;]+/).filter(Boolean);
+  const typed = document.getElementById("typedlots").value.split(/[,;\n]+/).map(s => s.trim().replace(/\s+/g, " ")).filter(Boolean);
   const lots = [...new Set(picked.concat(typed))];
   if (!lots.length) { HARP.toast("Choose at least one lot", true); return; }
   HARP.act(btn, "/api/packages", {month: "{{ month }}", lots: lots}, "Make packages for " + lots.length + " lot(s)?");

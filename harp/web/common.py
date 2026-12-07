@@ -64,7 +64,23 @@ def when(value) -> str:
             return str(value)
     if dt.tzinfo is None:
         return dt.strftime("%d %b %Y %H:%M")
-    return dt.astimezone(timezone.utc).strftime("%d %b %Y %H:%M UTC")
+    # Harmac and the mill are in Vancouver, so the pages are (Michael,
+    # 1 Dec). PST or PDT, as the date has it.
+    zone = _zone()
+    if zone is None:
+        return dt.astimezone(timezone.utc).strftime("%d %b %Y %H:%M UTC")
+    return dt.astimezone(zone).strftime("%d %b %Y %H:%M %Z")
+
+
+DISPLAY_ZONE = "America/Vancouver"
+
+
+def _zone():
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(DISPLAY_ZONE)
+    except Exception:
+        return None
 
 
 def size(n) -> str:

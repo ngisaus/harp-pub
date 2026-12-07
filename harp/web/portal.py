@@ -14,8 +14,8 @@ from urllib.parse import quote
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from harp.web import auth
-from harp.web.common import (base_app, file_response, preview, refused_page,
-                             templates)
+from harp.web.common import (base_app, file_response, month_name, preview,
+                             refused_page, templates)
 from harp.web.data import MONTH, Refusal, month_add
 
 SESSION_MAX_AGE = 3600          # a Firebase ID token lives an hour
@@ -138,9 +138,16 @@ def create_app(cfg, data, verifier=None):
             "typed", ""))
         # The files are in either way. If the run could not be started,
         # say so rather than claim it is processing; NGIS starts it.
-        msg = "Sent. HARP is processing {}." if rec.get("execution") else \
-            "Sent. Processing of {} will be started by NGIS."
-        return {"message": msg.format(month), "go": "/?month=" + month}
+        if rec.get("late"):
+            msg = ("Thanks. {} already had files, so these need review by "
+                   "NGIS, and a rerun where it applies. Please stand by: an "
+                   "admin will deal with them as soon as possible.")
+        elif rec.get("execution"):
+            msg = "Sent. HARP is processing {}."
+        else:
+            msg = "Sent. Processing of {} will be started by NGIS."
+        return {"message": msg.format(month_name(month)),
+                "go": "/?month=" + month}
 
     @app.get("/api/live/{eid}")
     def live(eid: str, p=Depends(person)):

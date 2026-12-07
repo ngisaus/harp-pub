@@ -16,6 +16,7 @@ Bucket layout (see cloudrun.py for the job's side):
     portal/drafts/<month>/check.json
     portal/drafts/<month>/meta.json      who added each draft file, and when
     portal/commits/<month>/<submission>.json
+    portal/flags/<month>/<submission>.json   late files, held for an admin
     portal/requests/<id>/          request.json, result.json, lot-*.geojson
     portal/lots/<month>.json       the month's lot list, read once
 """
@@ -35,13 +36,17 @@ from harp.web.store import StoreError, safe_key
 MONTH = re.compile(r"^\d{4}-\d{2}$")
 SUBMISSION = re.compile(r"^(\d{4}-\d{2})-(\d{3})$")
 RUN_FOLDER = re.compile(r"^(\d{4}-\d{2})_run-[\w-]+$")
-LOT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,40}$")
+# Harmac's lot ids can hold a space: "ALB-19 B", "COAST-398 A" (the portal's
+# lot picker refused them as "not a lot id", 1 Dec). Single spaces between
+# characters are allowed; nothing that could climb a path.
+LOT_ID = re.compile(r"^(?=.{1,41}$)[A-Za-z0-9](?:[A-Za-z0-9_.-]| (?=[A-Za-z0-9]))*$")
 
 SETTINGS_KEY = "config/settings.json"
 ACTIVITY = "activity"
 LIVE = "live"
 DRAFTS = "portal/drafts"
 COMMITS = "portal/commits"
+FLAGS = "portal/flags"
 REQUESTS = "portal/requests"
 LOTS = "portal/lots"
 TRACEMARK_MONTHS = "portal/tracemark_months.json"
@@ -90,6 +95,36 @@ def _journey_status(steps: list, reached: int) -> tuple:
 class Refusal(ValueError):
     """Something a person asked for that cannot be done, with the reason in
     words they can act on."""
+
+
+# What an admin does about each kind of file sent late, by the draft check's
+# category (tools/drop_check.py). Advice on the flag; nothing here runs.
+LATE_ACTIONS = {
+    "package": ("Rebuild that lot's package; export and load its shipment. "
+                "No rerun."),
+    "lots": "Re-export the lots; plan and load. No rerun.",
+    "rerun": ("Changes the month's harvest areas: decide on a rerun of the "
+              "month (Run the month on every file sent). Not for January to "
+              "October 2026 unless it clearly helps."),
+    "look": "Not a file HARP recognised: look at it.",
+}
+LATE_KIND = {
+    "advices": "package", "lot_details": "package",
+    "lot_list": "lots",
+    "supply_list": "rerun", "deliveries": "rerun", "log_deliveries": "rerun",
+    "declarations": "rerun", "private_marks": "rerun",
+}
+LATE_ORDER = ["rerun", "lots", "package", "look"]
+
+
+def late_advice(files: list) -> dict:
+    """The late files sorted by what they need, worst first."""
+    out = {}
+    for f in files or []:
+        what = LATE_KIND.get(f.get("category") or "", "look")
+        out.setdefault(what, []).append(f.get("file") or "")
+    return {k: {"files": out[k], "action": LATE_ACTIONS[k]}
+            for k in LATE_ORDER if k in out}
 
 
 def now_iso() -> str:
@@ -252,7 +287,10 @@ class Data:
         check_month(month)
         subs = self.submissions(month)
         submission = submission or (subs[-1] if subs else "")
-        if not submission or submission not in subs:
+        if submission == "all":
+            if not any(items for _s, items in self.intake(month)):
+                raise Refusal("nothing has been sent for {}".format(month))
+        elif not submission or submission not in subs:
             raise Refusal("{} has no submission folder to run".format(month))
         eid = self.start(who, ["pipeline", month, submission, "--by", who,
                                "--config", self.cfg.config_name],
@@ -260,8 +298,11 @@ class Data:
         # The drop's own record follows the run, so the portal shows this
         # run and not the one that failed before it (30 Nov: a rerun from
         # the console left Harmac's page saying "failed").
-        key = "{}/{}/{}.json".format(COMMITS, month, submission)
-        rec = _json(self.store, key)
+        # A run on every file sent follows the newest send.
+        follows = (subs[-1] if subs else "") if submission == "all" \
+            else submission
+        key = "{}/{}/{}.json".format(COMMITS, month, follows)
+        rec = _json(self.store, key) if follows else None
         if rec is not None:
             runs = rec.setdefault("executions", [rec.get("execution")]
                                   if rec.get("execution") else [])
@@ -841,6 +882,10 @@ class Data:
             raise Refusal("this draft cannot be committed: " +
                           (check.get("verdict") or "it is not ready"))
         subs = self.submissions(month)
+        # Files for a month that already has some are late. They go in as
+        # the next submission like any other, but nothing runs: an admin
+        # reviews them and decides (Michael, 2 Dec).
+        late = any(items for _s, items in self.intake(month))
         n = max([int(SUBMISSION.match(s).group(2)) for s in subs] or [0]) + 1
         sub = "{}-{:03d}".format(month, n)
         dest = "{}/{}/".format(self.intake_base(month), sub)
@@ -854,13 +899,25 @@ class Data:
                "verdict": check.get("verdict", ""), "flags": check["flags"]}
         self.record(who, "committed", month, "{}: {} file(s), {}".format(
             sub, len(names), check["light"]))
-        try:
-            rec["execution"] = self.start(
-                who, ["pipeline", month, sub, "--by", who, "--config",
-                      self.cfg.config_name], "run started", month)
-        except Exception as exc:
-            # The files are in; NGIS starts the run from the console.
-            rec["execution"], rec["start_error"] = "", str(exc)[:300]
+        if late:
+            advice = late_advice(check.get("files") or [])
+            rec["execution"], rec["late"] = "", True
+            _put_json(self.store, "{}/{}/{}.json".format(FLAGS, month, sub),
+                      {"month": month, "submission": sub, "by": who,
+                       "at": rec["at"], "state": "open", "files": names,
+                       "advice": advice})
+            self.record(who, "late files - held for NGIS", month,
+                        "{}: {}".format(sub, ", ".join(
+                            "{} {}".format(len(v["files"]), k)
+                            for k, v in advice.items())))
+        else:
+            try:
+                rec["execution"] = self.start(
+                    who, ["pipeline", month, sub, "--by", who, "--config",
+                          self.cfg.config_name], "run started", month)
+            except Exception as exc:
+                # The files are in; NGIS starts the run from the console.
+                rec["execution"], rec["start_error"] = "", str(exc)[:300]
         _put_json(self.store, "{}/{}/{}.json".format(COMMITS, month, sub),
                   rec)
         for f in files:
@@ -868,6 +925,39 @@ class Data:
         self.store.delete("{}/{}/check.json".format(DRAFTS, month))
         self._set_draft_meta(month, {})
         return rec
+
+    # ───────────────────────────── late files ──────────────────────────────
+
+    def flags(self, state: str = "open") -> list:
+        """Late sends waiting for an admin, newest first."""
+        out = []
+        for it in self.store.list(FLAGS + "/"):
+            doc = _json(self.store, it.key)
+            if doc and (not state or doc.get("state") == state):
+                out.append(doc)
+        return sorted(out, key=lambda d: d.get("at", ""), reverse=True)
+
+    def flag(self, month: str, submission: str) -> dict:
+        check_month(month)
+        if not SUBMISSION.match(submission or ""):
+            raise Refusal("not a submission: " + str(submission))
+        doc = _json(self.store, "{}/{}/{}.json".format(FLAGS, month,
+                                                        submission))
+        if not doc:
+            raise Refusal("no late files recorded for " + submission)
+        return doc
+
+    def close_flag(self, who: str, month: str, submission: str,
+                   note: str = "") -> dict:
+        """An admin has dealt with a late send."""
+        doc = self.flag(month, submission)
+        doc.update({"state": "dealt with", "closed_by": who,
+                    "closed_at": now_iso(), "note": (note or "")[:300]})
+        _put_json(self.store, "{}/{}/{}.json".format(FLAGS, month,
+                                                      submission), doc)
+        self.record(who, "late files dealt with", month,
+                    submission + (": " + note if note else ""))
+        return doc
 
     def commits(self, month: str) -> list:
         out = []

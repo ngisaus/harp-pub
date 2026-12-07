@@ -9,9 +9,10 @@
 {% if last.execution %}<div id="watch-{{ last.execution }}" style="margin-top:10px"><div class="row"><b data-state>…</b><span class="muted" data-message></span></div><div class="stages" data-stages></div></div>
 <div id="tmlink" style="display:none" class="note green">Processing is finished. {% if cfg.tracemark_url %}<a href="{{ cfg.tracemark_url }}" target="_blank" rel="noopener">{{ icon('external')|safe }} See it in TraceMark</a> once NGIS has loaded it.{% endif %}</div>
 <script>document.addEventListener("DOMContentLoaded",()=>{const el=document.getElementById("watch-{{ last.execution }}");el.addEventListener("finished",e=>{const m=e.detail.meta||{};if(m.exit===0)document.getElementById("tmlink").style.display="block";});HARP.watch("/api/live/{{ last.execution }}",el,6000);});</script>
+{% elif last.late %}<div class="note amber">Thanks. {{ month|month_name }} already had files, so these need review by NGIS, and a rerun where it applies. Please stand by: an admin will deal with them as soon as possible.</div>
 {% else %}<p class="muted">NGIS will start processing shortly.</p>{% endif %}
 </div>
-<p class="muted small">Sending another drop for {{ month|month_name }} adds a correction; the first stays on record. Only do this if something was missing or wrong.</p>
+<p class="muted small">Sending more files for {{ month|month_name }} adds them to the month; what was sent first stays on record. NGIS reviews anything sent late before it is used. Only do this if something was missing or wrong.</p>
 {% endif %}
 {% for d in others %}<div class="note">{{ d.month|month_name }} has a draft in progress: {{ d.files }} file(s){% if d.by %}, last added {{ d.at|when }} by {{ d.by }}{% endif %}. <a href="/?month={{ d.month }}">Open it</a></div>{% endfor %}
 {{ draft_panel(month, files, check, "/api/draft/" ~ month, True, meta) }}

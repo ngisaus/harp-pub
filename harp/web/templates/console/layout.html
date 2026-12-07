@@ -13,6 +13,7 @@
   <main class="main">
     {% if lock %}<div class="note amber row">{{ icon('lock')|safe }} A run holds the state{% if lock.execution %} (<a href="/live/{{ lock.execution }}">{{ lock.execution }}</a>){% endif %}{% if lock.started %}, since {{ lock.started|when }}{% endif %}. Changes to state/ wait until it finishes.
       {% if me.can_change %}<button class="btn small danger" style="margin-left:auto" onclick="HARP.act(this,'/api/lock/clear',{},'Clear the lock? Only do this if that run has died - a live run would then be overwritten.')">Clear lock</button>{% endif %}</div>{% endif %}
+    {% if late %}<div class="note red latebar">{{ icon('upload')|safe }} <b>Files arrived for a past month: review and rerun as needed.</b> {% for f in late %}<a href="/#late-{{ f.submission }}">{{ f.month|month_name }} ({{ f.submission }}, {{ f.by }}, {{ f.at|when }})</a>{{ ", " if not loop.last }}{% endfor %}</div>{% endif %}
     {% if not me.can_change %}<div class="note">You can see everything here; changes are for HARP admins.</div>{% endif %}
     {% block main %}{% endblock %}
     <div class="foot">HARP {{ version }} · {{ cfg.config_name }}</div>

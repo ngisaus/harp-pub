@@ -1,6 +1,6 @@
 [project]
 name = "harp"
-version = "0.71.2"
+version = "0.72.0"
 description = "Harvest Area Resolution Pipeline - resolves harvest geometry for EUDR due diligence"
 requires-python = ">=3.10"
 dependencies = [
@@ -47,6 +47,9 @@ web = [
     "google-auth>=2.30",
     "google-cloud-storage>=2.16",
     "google-cloud-run>=0.10",
+    # Times shown in Vancouver time; the slim image and Windows carry no
+    # time zone database of their own.
+    "tzdata>=2024.1",
 ]
 ngis = [
     # Not on PyPI - install from the NGIS index or a git ref.

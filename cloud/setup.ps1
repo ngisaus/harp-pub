@@ -37,6 +37,10 @@ param(
     # harp-quarantine) - the harp folder itself unless told otherwise.
     # Read only.
     [string] $Source = ".",
+    # migrate: run folders in data\outbox to leave behind (superseded runs),
+    # and months whose pending (unapproved) copy in harp-library\pending is
+    # not to go up. Read only, like everything else here.
+    [string[]] $Skip = @(),
     # migrate: replace the bucket's state even though the portal has already
     # committed drops into it.
     [switch] $Force
@@ -176,9 +180,14 @@ switch ($Step) {
         Write-Host ""
         Write-Host "> 1/2  holding copy: $Src -> $Hold" -ForegroundColor Cyan
         $robo = "/MIR", "/NFL", "/NDL", "/NP", "/NJH"
-        robocopy "$Src\data" "$Hold\data" @robo /XD "$Src\data\outbox\Archive" "$Src\data\outbox\Library Monthly - Pending Validation" "$Src\data\outbox\tracemark_v1" "$Src\data\outbox\lots\Archive" __pycache__
+        # `-File` hands a comma list over as one string; split it here.
+        $Skip = @($Skip | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $SkipRuns = @($Skip | Where-Object { $_ -match '_run-' } | ForEach-Object { "$Src\data\outbox\$_" })
+        $SkipPending = @($Skip | Where-Object { $_ -match '^\d{4}-\d{2}$' } | ForEach-Object { "$Src\harp-library\pending\$_" })
+        if ($Skip) { Write-Host "  leaving behind: $($Skip -join ', ')" -ForegroundColor Yellow }
+        robocopy "$Src\data" "$Hold\data" @robo /XD "$Src\data\outbox\Archive" "$Src\data\outbox\Library Monthly - Pending Validation" "$Src\data\outbox\tracemark_v1" "$Src\data\outbox\lots\Archive" __pycache__ @SkipRuns
         if ($LASTEXITCODE -ge 8) { throw "robocopy failed on data" }
-        robocopy "$Src\harp-library" "$Hold\harp-library" @robo /XD "$Src\harp-library\_replaced" __pycache__
+        robocopy "$Src\harp-library" "$Hold\harp-library" @robo /XD "$Src\harp-library\_replaced" __pycache__ @SkipPending
         if ($LASTEXITCODE -ge 8) { throw "robocopy failed on harp-library" }
         robocopy "$Src\harp-quarantine" "$Hold\harp-quarantine" @robo /XD "????-??_run-*" __pycache__
         if ($LASTEXITCODE -ge 8) { throw "robocopy failed on harp-quarantine" }

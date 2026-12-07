@@ -105,6 +105,132 @@ class MarkRecord:
         return ROUTE_NOTES.get(self.route, self.route)
 
 
+REGISTRY_DIR = "./data/registry/private_marks"
+
+
+def registry_dir(cfg) -> str:
+    """Where the extracts are kept between months.
+
+    `sources.private_marks.extracts_dir` in the config, else the default."""
+    conf = (getattr(cfg, "sources", None) or {}).get("private_marks") or {}
+    return conf.get("extracts_dir") or REGISTRY_DIR
+
+
+def _md5(path: str) -> str:
+    import hashlib
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def file_into_registry(paths, registry: str, month: str = "",
+                       log=None) -> list[str]:
+    """Keep every extract that arrives, so every run can read them all.
+
+    Harmac's extracts are snapshots: each covers the marks scaled since the
+    last one. A run that read only its own month's drop saw only that month's
+    marks. So each extract is copied into the registry folder as it arrives,
+    and the run reads the whole folder.
+
+    A file whose content is already in the registry is not copied again (the
+    September extract was byte-for-byte August's). A different file with a
+    name already taken is kept under `<month>_<name>`. Nothing in the registry
+    is replaced or removed. Returns the paths written.
+    """
+    import shutil
+    log = log or (lambda *_: None)
+    os.makedirs(registry, exist_ok=True)
+    held = {}
+    for name in os.listdir(registry):
+        full = os.path.join(registry, name)
+        if os.path.isfile(full):
+            try:
+                held[_md5(full)] = name
+            except OSError:
+                pass
+    written = []
+    for path in paths:
+        if not path or not os.path.isfile(path):
+            continue
+        digest = _md5(path)
+        if digest in held:
+            log("  timber mark extract {} already in the registry (as {})"
+                .format(os.path.basename(path), held[digest]))
+            continue
+        name = os.path.basename(path)
+        target = os.path.join(registry, name)
+        if os.path.exists(target):
+            stem = "{}_{}".format(month, name) if month else name
+            target = os.path.join(registry, stem)
+            n = 2
+            while os.path.exists(target):
+                root, ext = os.path.splitext(stem)
+                target = os.path.join(registry, "{}_{}{}".format(root, n, ext))
+                n += 1
+        shutil.copy2(path, target)
+        held[digest] = os.path.basename(target)
+        written.append(target)
+        log("  timber mark extract {} added to the registry".format(
+            os.path.basename(target)))
+    return written
+
+
+SEEN = "_seen.json"          # in the registry folder: md5 -> what it was
+
+
+def sweep_intake(intake: str, registry: str, log=None) -> list[str]:
+    """Add to the registry any timber mark extract anywhere in the intake.
+
+    So an extract sent late, for a past month, still reaches every run after
+    it, rerun or not. Each workbook is looked at once: what it turned out to
+    be is kept by content in `_seen.json` beside the registry. Returns the
+    paths written to the registry."""
+    from .. import package
+    log = log or (lambda *_: None)
+    if not intake or not os.path.isdir(intake):
+        return []
+    os.makedirs(registry, exist_ok=True)
+    seen_path = os.path.join(registry, SEEN)
+    try:
+        with open(seen_path, encoding="utf-8") as fh:
+            seen = json.load(fh)
+    except (OSError, ValueError):
+        seen = {}
+    found, changed = [], False
+    for root, _dirs, files in os.walk(intake):
+        for name in sorted(files):
+            if name.startswith("~$") or not name.lower().endswith(
+                    (".xlsx", ".xlsm")):
+                continue
+            path = os.path.join(root, name)
+            try:
+                digest = _md5(path)
+            except OSError:
+                continue
+            kind = seen.get(digest)
+            if kind is None:
+                try:
+                    kind = package.classify(path).kind
+                except Exception:
+                    kind = "unreadable"
+                seen[digest] = kind
+                changed = True
+            if kind == "private_marks":
+                found.append(path)
+    if changed:
+        with open(seen_path, "w", encoding="utf-8") as fh:
+            json.dump(seen, fh, indent=0, sort_keys=True)
+    return file_into_registry(found, registry, log=log) if found else []
+
+
+def registry_has_extracts(registry: str) -> bool:
+    return os.path.isdir(registry) and any(
+        n.lower().endswith((".xlsx", ".xlsm")) and not n.startswith("~$")
+        for n in os.listdir(registry))
+
+
 class Registry:
     """The private mark table, built once and consulted per source.
 

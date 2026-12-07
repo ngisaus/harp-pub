@@ -1086,10 +1086,32 @@ def _run(cfg, folder: str, *, month: str = "", private_marks_dir: str = "",
         say("  {} supplier declaration(s)".format(len(declared_files)))
 
 
-    marks_dir = private_marks_dir or (
-        folder if sorted_items.get("private_marks") else "")
+    # The extracts are snapshots, not cumulative. Each one that arrives is
+    # kept in the registry folder, and the run reads the whole registry, so
+    # November sees August's marks too. `--private-marks DIR` still wins.
+    arrived = [getattr(i, "path", "")
+               for i in (sorted_items.get("private_marks") or [])]
+    registry_folder = private_marks.registry_dir(cfg)
+    if arrived:
+        try:
+            private_marks.file_into_registry(arrived, registry_folder,
+                                             month=month, log=say)
+        except OSError as exc:
+            say("  could not add the extracts to the registry: {}".format(exc))
+    # And any sent for another month, late or before the portal.
+    try:
+        private_marks.sweep_intake(str(getattr(cfg.paths, "intake", "") or ""),
+                                   registry_folder, log=say)
+    except OSError as exc:
+        say("  could not sweep the intake for extracts: {}".format(exc))
+    if private_marks_dir:
+        marks_dir = private_marks_dir
+    elif private_marks.registry_has_extracts(registry_folder):
+        marks_dir = registry_folder
+    else:
+        marks_dir = folder if arrived else ""
     if marks_dir:
-        say("\nprivate mark extracts found - R5b will run")
+        say("\nprivate mark extracts: {} - R5b will run".format(marks_dir))
 
     # ---- 2. resolve -----------------------------------------------------
     stage_cb("sort", "done", "{} file(s)".format(

@@ -1586,6 +1586,9 @@ search areas nobody can declare.
     rn.add_argument("--service", choices=("fellwatch", "legacy"),
                     help="which detection service, if not the config's "
                          "(fellwatch unless set)")
+    rn.add_argument("--detection-run", metavar="ID",
+                    help="pin Fellwatch to this layer build (the month's "
+                         "detection_run_id), to reproduce a month")
     rn.add_argument("--limit", type=int, help="stop after N sources")
     rn.set_defaults(fn=cmd_run)
 
@@ -1800,6 +1803,22 @@ def main(argv: list[str] | None = None) -> int:
         # One place, so every caller below - the run, the dating call, the
         # resume - reads the same choice from the config it is handed.
         cfg.sources.setdefault("detection", {})["service"] = args.service
+    else:
+        # Months up to `sources.detection.legacy_until` were declared on the
+        # legacy service and are rerun on it; Fellwatch from the month after
+        # (Michael, 2 Dec: legacy for January-October 2026 only).
+        det = cfg.sources.get("detection") or {}
+        until = str(det.get("legacy_until") or "").strip()
+        month = str(getattr(args, "month", "") or "")
+        if until and month and month <= until:
+            cfg.sources.setdefault("detection", {})["service"] = "legacy"
+            _log(f"detection: legacy service for {month} (legacy_until "
+                 f"{until})")
+    if getattr(args, "detection_run", None):
+        # Pin Fellwatch to the layer build a month was declared on, so a
+        # rerun reproduces it and late files change only what they should.
+        cfg.sources.setdefault("detection", {})["run_id"] = args.detection_run
+        _log(f"detection: pinned to run {args.detection_run}")
     return args.fn(cfg, args)
 
 

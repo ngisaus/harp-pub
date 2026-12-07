@@ -359,6 +359,25 @@ def test_package_writes_packages_and_result(obj):
     assert "portal/requests/r1/lot-HAN-268.geojson" in bucket.objects
 
 
+def test_package_finds_a_lot_written_in_another_case(obj):
+    bucket, work = obj
+    write(os.path.join(bucket.path, "data", "intake", "monthly", "2026-07",
+                       "lots.xlsx"), "lots")
+    bucket.objects["portal/requests/r2/request.json"] = json.dumps(
+        {"lots": ["SAMW-34", "ALB-19 B"], "month": "2026-07", "by": "x"})
+
+    def runner(cmd, cwd):
+        for name in ("Samw-34", "ALB-19 B"):
+            write(os.path.join(cwd, "data", "outbox", "lots", name,
+                               "lot-{}.geojson".format(name)), "{}")
+        return 0
+    cloudrun.execute(bucket, ["package", "r2"], work, runner=runner,
+                     log=lambda *_: None)
+    res = json.loads(bucket.objects["portal/requests/r2/result.json"])
+    assert res["state"] == "done", res
+    assert "portal/requests/r2/lot-SAMW-34.geojson" in bucket.objects
+
+
 def test_lot_folder_prefers_files_in_the_month_folder(tmp_path):
     base = tmp_path / "data" / "intake" / "monthly"
     write(str(base / "2026-10" / "lots.xlsx"), "x")
@@ -421,3 +440,40 @@ def test_load_stops_if_export_fails(obj):
     code = cloudrun.execute(bucket, ["load", "harmac-dev"], work,
                             runner=runner, log=lambda *_: None)
     assert code == 3 and len(calls) == 1
+
+
+def test_pipeline_all_merges_every_send_and_pins_detection(obj):
+    bucket, work = obj
+    base = os.path.join(bucket.path, "data", "intake", "monthly", "2026-11")
+    write(os.path.join(base, "2026-11-001", "SOURCE.xlsx"), "first")
+    write(os.path.join(base, "2026-11-001", "lots.xlsx"), "lots")
+    write(os.path.join(base, "2026-11-002", "SOURCE.xlsx"), "second")
+    write(os.path.join(bucket.path, "harp-library", "2026-11",
+                       "harvest-2026-11.geojson"),
+          json.dumps({"metadata": {"detection_run_id": "fw-20261201"},
+                      "features": []}))
+    seen = {}
+
+    def runner(cmd, cwd):
+        if "run" in cmd:
+            folder = cmd[cmd.index("run") + 1]
+            seen["cmd"] = cmd
+            seen["files"] = sorted(os.listdir(os.path.join(cwd, folder)))
+            with open(os.path.join(cwd, folder, "SOURCE.xlsx")) as fh:
+                seen["source"] = fh.read()
+        return 0
+    cloudrun.execute(bucket, ["pipeline", "2026-11", "all"], work,
+                     runner=runner, log=lambda *_: None)
+    assert {"SOURCE.xlsx", "lots.xlsx"} <= set(seen["files"])
+    assert seen["source"] == "second"            # the later send wins
+    assert seen["cmd"][-2:] == ["--detection-run", "fw-20261201"]
+    # the merged folder is not state
+    assert not any(k.startswith("_merged") for k in bucket.objects)
+
+
+def test_lot_folder_skips_a_late_send_with_no_lot_list(tmp_path):
+    base = tmp_path / "data" / "intake" / "monthly"
+    write(str(base / "2026-11" / "2026-11-001" / "lots.xlsx"), "x")
+    write(str(base / "2026-11" / "2026-11-002" / "advice.pdf"), "x")
+    assert cloudrun._lot_folder(str(tmp_path), "2026-11") == \
+        "data/intake/monthly/2026-11/2026-11-001"

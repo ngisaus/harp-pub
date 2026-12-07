@@ -1207,8 +1207,12 @@ def main(argv=None) -> int:
     if not txns:
         print("  NONE - check where the shipment advices are (--advices)")
     if lot_report["short"]:
-        print("  {} lot(s) whose deliveries do not cover 200%".format(
-            len(lot_report["short"])))
+        # Written, and flagged: the lot's package says how far it got.
+        print("  SHORT: {} lot(s) whose deliveries do not cover 200% - "
+              "written, and flagged short in their packages:".format(
+                  len(lot_report["short"])))
+        for bid in lot_report["short"]:
+            print("    " + bid)
     if lot_report["unreached"]:
         print("  {} lot(s) reached no harvest area and were not "
               "written".format(len(lot_report["unreached"])))

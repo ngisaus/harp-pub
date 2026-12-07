@@ -66,3 +66,33 @@ const HARP = {
   },
 };
 document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".modal.open").forEach(m => m.classList.remove("open")); });
+// Sortable tables: click a <th class="sort"> to sort by that column, again to
+// reverse. A cell's data-sort wins over its text; m/d/yyyy dates and numbers
+// sort as such. The header row stays where it is.
+document.addEventListener("click", e => {
+  const th = e.target.closest("th.sort");
+  if (!th) return;
+  const table = th.closest("table"), head = th.parentElement;
+  const col = [...head.children].indexOf(th);
+  const dir = th.classList.contains("asc") ? -1 : 1;
+  head.querySelectorAll("th").forEach(h => h.classList.remove("asc", "desc"));
+  th.classList.add(dir === 1 ? "asc" : "desc");
+  const key = tr => {
+    const td = tr.children[col];
+    if (!td) return "";
+    let v = td.dataset.sort !== undefined ? td.dataset.sort : td.textContent.trim();
+    const d = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(v);
+    if (d) v = d[3] + "-" + d[1].padStart(2, "0") + "-" + d[2].padStart(2, "0");
+    return v;
+  };
+  const rows = [...table.querySelectorAll("tr")].filter(r => r !== head && !r.querySelector("th"));
+  const body = rows.length ? rows[0].parentElement : null;
+  if (!body) return;
+  rows.sort((a, b) => {
+    const x = key(a), y = key(b), nx = parseFloat(x), ny = parseFloat(y);
+    if (x === "" && y !== "") return 1;
+    if (y === "" && x !== "") return -1;
+    if (!isNaN(nx) && !isNaN(ny) && /^-?[\d.,]+$/.test(x) && /^-?[\d.,]+$/.test(y)) return (nx - ny) * dir;
+    return x.localeCompare(y, undefined, {numeric: true}) * dir;
+  }).forEach(r => body.appendChild(r));
+});

@@ -235,6 +235,10 @@ sources:
       start_after: "2025-07-01"
 
   detection:
+    # Months up to and including this one were declared on the legacy
+    # service (its layer was rebuilt 21 Oct 2026) and rerun on it; Fellwatch
+    # from the month after. `--service` on the command line still wins.
+    legacy_until: 2026-10
     # The largest submission the service is given at once.
     #
     # The union is split into batches of whole parts under this size; the
@@ -306,7 +310,7 @@ sources:
     # The extracts are NOT cumulative: the most recently processed file covers
     # 27.7% of the year, so every file is unioned. Needs the bcparcel package.
     enabled: true
-    extracts_dir: ./data/registry/bc_private_timber_marks
+    extracts_dir: ./data/registry/private_marks
 
 resolution:
   # A raw client list needs no curation. These only fill gaps in it.

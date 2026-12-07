@@ -4,5 +4,6 @@
 <script>
 firebase.initializeApp({apiKey: {{ cfg.firebase_api_key|jsjson }}, authDomain: {{ (cfg.firebase_auth_domain or (cfg.identity_project ~ ".firebaseapp.com"))|jsjson }}, projectId: {{ cfg.identity_project|jsjson }}});
 window.fbAuth = firebase.auth();
+{% if cfg.auth_tenant %}fbAuth.tenantId = {{ cfg.auth_tenant|jsjson }};{% endif %}
 </script>
 {% endif %}

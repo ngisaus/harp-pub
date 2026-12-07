@@ -21,7 +21,10 @@ COMMANDS
     pipeline <month> <submission> [--by EMAIL] [--config NAME] [-- run args]
                  what a commit starts: `harp run` on the submission, then
                  auto-approve and auto-load if config/settings.json turns them
-                 on (both off unless set)
+                 on (both off unless set). Submission `all` runs the month on
+                 every file sent for it (later sends win on a shared name),
+                 pinned to the detection run the shelved month was made on;
+                 an admin's rerun after late files.
     load <target> [--from M] [--to M] [--plan] [--by EMAIL]
                  export the months and load (or only plan) one TraceMark
                  target, in one execution so the two cannot run out of order
@@ -413,8 +416,16 @@ def pipeline(bucket, args: list, root: str, runner, log=print) -> tuple:
     month, submission = rest[0], rest[1]
     cfg = opts.get("config") or "harmac-dev"
     who = opts.get("by") or "unknown"
-    folder = "data/intake/monthly/{}/{}".format(month, submission)
-    if not os.path.isdir(os.path.join(root, *folder.split("/"))):
+    if submission == "all":
+        folder = merge_month(root, month, log=log)
+        pinned = shelved_detection_run(root, month)
+        if pinned and "--detection-run" not in extra:
+            log("pinning detection to run {} (the shelved month's)".format(
+                pinned))
+            extra = list(extra) + ["--detection-run", pinned]
+    else:
+        folder = "data/intake/monthly/{}/{}".format(month, submission)
+    if not folder or not os.path.isdir(os.path.join(root, *folder.split("/"))):
         log("no such submission: " + folder)
         record(bucket, who, "pipeline failed", month,
                "no such submission " + submission, log)
@@ -468,9 +479,17 @@ def pipeline(bucket, args: list, root: str, runner, log=print) -> tuple:
     return 0, True
 
 
+SHEETS = (".xlsx", ".xls", ".xlsm", ".csv")
+MERGED = "_merged"          # in the working folder, not state: never pushed
+
+
 def _lot_folder(root: str, month: str) -> str:
-    """The folder holding a month's lot list: the latest submission folder,
-    or the month folder itself where the files sit directly in it."""
+    """The folder holding a month's lot list: the latest submission folder
+    that has a spreadsheet in it, or the month folder itself where the files
+    sit directly in it.
+
+    A late send holding only a shipment advice is the newest submission and
+    has no lot list; taking it made every package for the month fail."""
     rel = "data/intake/monthly/" + month
     base = os.path.join(root, *rel.split("/"))
     if not os.path.isdir(base):
@@ -479,10 +498,74 @@ def _lot_folder(root: str, month: str) -> str:
                   if os.path.isdir(os.path.join(base, d)))
     files = [f for f in os.listdir(base)
              if os.path.isfile(os.path.join(base, f))]
-    if subs and not any(f.lower().endswith((".xlsx", ".xls", ".csv"))
-                        for f in files):
+    if subs and not any(f.lower().endswith(SHEETS) for f in files):
+        for sub in reversed(subs):
+            if any(f.lower().endswith(SHEETS)
+                   for f in os.listdir(os.path.join(base, sub))):
+                return rel + "/" + sub
         return rel + "/" + subs[-1]
     return rel
+
+
+def merge_month(root: str, month: str, log=print) -> str:
+    """Every file sent for a month in one folder, for an admin's rerun.
+
+    Files in the month folder itself (sent before the portal) first, then
+    each submission in order; a later file of the same name replaces an
+    earlier one, since a resend is a correction. Written outside the state,
+    so it is never pushed. Returns the folder, relative to root, or ""."""
+    import shutil
+    base = os.path.join(root, "data", "intake", "monthly", month)
+    if not os.path.isdir(base):
+        return ""
+    dest_rel = "{}/{}".format(MERGED, month)
+    dest = os.path.join(root, MERGED, month)
+    shutil.rmtree(dest, ignore_errors=True)
+    os.makedirs(dest)
+    sources = [base] + [os.path.join(base, d) for d in sorted(os.listdir(base))
+                        if os.path.isdir(os.path.join(base, d))]
+    n = 0
+    for src in sources:
+        for name in sorted(os.listdir(src)):
+            path = os.path.join(src, name)
+            if os.path.isfile(path):
+                if os.path.exists(os.path.join(dest, name)):
+                    log("  {} replaced by the copy in {}".format(
+                        name, os.path.basename(src)))
+                shutil.copy2(path, os.path.join(dest, name))
+                n += 1
+    log("{} file(s) from {} folder(s) of {} merged for the run".format(
+        n, len(sources), month))
+    return dest_rel
+
+
+def shelved_detection_run(root: str, month: str) -> str:
+    """The Fellwatch layer build the shelved month was made on, or ""."""
+    path = os.path.join(root, "harp-library", month,
+                        "harvest-{}.geojson".format(month))
+    if not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            meta = json.load(fh).get("metadata") or {}
+    except (OSError, ValueError):
+        return ""
+    run_id = str(meta.get("detection_run_id") or "").strip()
+    # A month built from several batches can name more than one; a single
+    # build is the only thing that can be pinned.
+    return "" if ";" in run_id else run_id
+
+
+def _outbox_name(folder: str, lot: str) -> str:
+    """The folder name `harp lot` used for this lot: exact if present, else
+    the one that differs only in case, else the lot as asked."""
+    if os.path.isdir(os.path.join(folder, lot)) or not os.path.isdir(folder):
+        return lot
+    for name in sorted(os.listdir(folder)):
+        if name.upper() == lot.upper() and os.path.isdir(
+                os.path.join(folder, name)):
+            return name
+    return lot
 
 
 def package(bucket, args: list, root: str, runner, log=print) -> tuple:
@@ -513,10 +596,16 @@ def package(bucket, args: list, root: str, runner, log=print) -> tuple:
                            ",".join(lots), "--provenance"), cwd=root)
     made = {}
     for lot in lots:
-        ok = os.path.join(root, "data", "outbox", "lots", lot,
-                          "lot-{}.geojson".format(lot))
-        bad = os.path.join(root, "data", "outbox", "lots", "failed", lot,
-                           "lot-{}-FAILED.geojson".format(lot))
+        # `harp lot` names the folder as the lot list writes the id, which
+        # can differ in case from what was asked (a shipment's lot is read
+        # upper case). Linux is case-sensitive; find it either way.
+        name = _outbox_name(os.path.join(root, "data", "outbox", "lots"), lot)
+        bad_name = _outbox_name(os.path.join(root, "data", "outbox", "lots",
+                                             "failed"), lot)
+        ok = os.path.join(root, "data", "outbox", "lots", name,
+                          "lot-{}.geojson".format(name))
+        bad = os.path.join(root, "data", "outbox", "lots", "failed", bad_name,
+                           "lot-{}-FAILED.geojson".format(bad_name))
         if os.path.isfile(ok):
             bucket.put_file(ok, "{}/lot-{}.geojson".format(base, lot))
             made[lot] = {"ok": True, "file": "lot-{}.geojson".format(lot)}

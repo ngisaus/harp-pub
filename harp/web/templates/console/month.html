@@ -3,7 +3,7 @@
 {% block main %}
 <div class="head"><div><h1>{{ month|month_name }}</h1><div class="muted">{{ submissions|length }} submission(s) · {{ runs|length }} run(s)</div></div>
 <div class="actions">
-{% if me.can_change and submissions %}<select id="sub">{% for s in submissions|reverse %}<option>{{ s }}</option>{% endfor %}</select>
+{% if me.can_change and submissions %}<select id="sub">{% for s in submissions|reverse %}<option>{{ s }}</option>{% endfor %}{% if intake|length > 1 %}<option value="all">every file sent</option>{% endif %}</select>
 <button class="btn" onclick="HARP.act(this,'/api/rerun',{month:'{{ month }}',submission:document.getElementById('sub').value},'Run '+document.getElementById('sub').value+' now?')">Run it</button>{% endif %}
 {% for l in library if l.state == "pending" and me.can_change %}<button class="btn go" onclick="HARP.act(this,'/api/approve',{month:'{{ month }}'},'Approve {{ month }} onto the shelf?')">{{ icon('check')|safe }} Approve</button>{% endfor %}
 <a class="btn" href="/runs?month={{ month }}">Runs</a><a class="btn" href="/packages?month={{ month }}">{{ icon('package')|safe }} Packages</a></div></div>

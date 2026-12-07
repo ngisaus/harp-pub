@@ -490,6 +490,26 @@ def test_packages_round_trip(portal):
                        "lots": ["../x"]}, headers=H).status_code == 400
 
 
+def test_lot_ids_with_a_space_can_be_packaged(portal):
+    # ALB-19 B, COAST-398 A: the portal said "not a lot id" (1 Dec)
+    client, data, jobs = portal
+    r = client.post("/api/packages", json={"month": "2026-10",
+                                           "lots": ["ALB-19 B", "K-320"]},
+                    headers=H)
+    assert r.status_code == 200, r.text
+    rid = r.json()["id"]
+    data.store.write("portal/requests/{}/lot-ALB-19 B.geojson".format(rid),
+                     GEOJSON)
+    data.store.write("portal/requests/{}/result.json".format(rid), json.dumps(
+        {"state": "done", "lots": {"ALB-19 B": {"ok": True}}}))
+    assert "/packages/{}/ALB-19%20B".format(rid) in client.get(
+        "/packages").text
+    assert client.get("/packages/{}/ALB-19%20B".format(rid)).status_code == 200
+    for bad in ("ALB-19  B", "x/y", "../x"):
+        assert client.post("/api/packages", json={"month": "2026-10",
+                           "lots": [bad]}, headers=H).status_code == 400
+
+
 # ───────────────────────────── the pages' own scripts ──────────────────────
 
 def _scripts(html):
@@ -952,3 +972,93 @@ def test_a_month_shows_how_far_it_has_got(portal):
     assert last["state"] == "done" and "DEV" in last["note"]
     assert "Where it is" in client.get("/input").text
     assert "In TraceMark" in client.get("/input/2026-10").text
+
+
+# ───────────────────────────── late files ──────────────────────────────────
+
+def test_late_files_are_held_for_an_admin(bucket):
+    cfg, data, jobs = make(bucket)
+    portal_c = TestClient(portal_app(cfg, data, verifier=fb_verifier))
+    portal_c.cookies.set(auth.SESSION_COOKIE, "fb:" + CLIENT)
+    console_c = TestClient(console_app(cfg, data, verifier=iap_verifier))
+    console_c.headers.update({"x-goog-iap-jwt-assertion": "ok:" + ADMIN})
+
+    data.add_draft_file(CLIENT, "2026-11", "Lot List Nov.xlsx", b"1")
+    data.commit(CLIENT, "2026-11", "2026-11")
+    assert len(jobs.started) == 1                 # the first send runs
+    assert not data.flags()
+
+    portal_c.post("/api/draft/2026-11/upload", headers=H,
+                  files=[("files", ("HAN-270 Shipment Advice.pdf", b"z"))])
+    r = portal_c.post("/api/draft/2026-11/commit",
+                      json={"typed": "2026-11"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert "review by NGIS" in r.json()["message"]
+    assert len(jobs.started) == 1                 # nothing ran
+    assert data.submissions("2026-11") == ["2026-11-001", "2026-11-002"]
+    rec = data.commits("2026-11")[-1]
+    assert rec["late"] and not rec["execution"]
+    assert "review by NGIS" in portal_c.get("/?month=2026-11").text
+
+    flags = data.flags()
+    assert [f["submission"] for f in flags] == ["2026-11-002"]
+    page = console_c.get("/runs").text
+    assert "Files arrived for a past month" in page
+    home = console_c.get("/").text
+    assert "Late files: November 2026" in home
+
+    r = console_c.post("/api/rerun", json={"month": "2026-11",
+                                           "submission": "all"}, headers=H)
+    assert r.status_code == 200, r.text
+    assert jobs.started[-1][:3] == ["pipeline", "2026-11", "all"]
+    assert data.commits("2026-11")[-1]["execution"]   # the send follows it
+
+    r = console_c.post("/api/flags/close", json={
+        "month": "2026-11", "submission": "2026-11-002", "note": "rerun"},
+        headers=H)
+    assert r.status_code == 200, r.text
+    assert not data.flags()
+    assert "Files arrived for a past month" not in console_c.get("/runs").text
+
+
+def test_late_advice_sorts_files_by_what_they_need():
+    from harp.web.data import late_advice
+    out = late_advice([
+        {"file": "a.pdf", "category": "advices"},
+        {"file": "SOURCE.xlsx", "category": "supply_list"},
+        {"file": "lots.xlsx", "category": "lot_list"},
+        {"file": "odd.txt", "category": ""}])
+    assert list(out) == ["rerun", "lots", "package", "look"]
+    assert out["package"]["files"] == ["a.pdf"]
+    assert "No rerun" in out["package"]["action"]
+
+
+def test_times_are_shown_in_vancouver_time():
+    from harp.web.common import when
+    shown = when("2026-07-07T15:00:00Z")
+    assert shown.startswith("07 Jul 2026 08:00") and "UTC" not in shown
+
+
+def test_the_prd_config_signs_in_against_tracemark_prd():
+    import yaml
+    from harp.web.settings import from_dict
+    path = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "harp", "configs", "harmac-tm-prd.yaml")
+    with open(path, encoding="utf-8") as fh:
+        cfg = from_dict(yaml.safe_load(fh), "harmac-tm-prd", env={})
+    assert cfg.identity == "prd"
+    assert cfg.identity_project == "ngis-harmac-tms-prd-uswe1"
+    assert "microsoft.com" in cfg.providers
+    assert [t.config for t in cfg.targets] == ["harmac-tm-prd"]
+    assert cfg.target("harmac-tm-prd").access
+
+
+def test_an_oidc_provider_gets_its_own_button(bucket):
+    cfg, data, _ = make(bucket)
+    cfg.providers = ["oidc.harmac-entra", "google.com"]
+    cfg.provider_labels = {"oidc.harmac-entra": "Harmac (Microsoft)"}
+    cfg.firebase_api_key, cfg.identity_project = "k", "p"
+    client = TestClient(portal_app(cfg, data, verifier=fb_verifier))
+    page = client.get("/signin").text
+    assert "Sign in with Harmac (Microsoft)" in page
+    assert "OAuthProvider(kind)" in page

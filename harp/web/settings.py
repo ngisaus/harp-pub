@@ -45,6 +45,11 @@ class WebConfig:
     firebase_auth_domain: str = ""
     providers: list = field(default_factory=lambda: ["google.com"])
     microsoft_tenant: str = ""
+    # Button names for providers that are not microsoft.com, google.com or
+    # password: an OIDC or SAML provider TraceMark set up (oidc.x, saml.x).
+    provider_labels: dict = field(default_factory=dict)
+    # An Identity Platform tenant, if the identity project uses tenants.
+    auth_tenant: str = ""
     identity: str = ""
     recent_days: int = 30
     max_upload_mb: int = 200
@@ -101,6 +106,9 @@ def from_dict(raw: dict, name: str = "harmac-dev", env=None) -> WebConfig:
         firebase_auth_domain=str(por.get("firebase_auth_domain", "")),
         providers=list(por.get("providers") or ["google.com"]),
         microsoft_tenant=str(por.get("microsoft_tenant", "")),
+        provider_labels={str(k): str(v) for k, v in
+                         (por.get("provider_labels") or {}).items()},
+        auth_tenant=str(por.get("auth_tenant", "") or ""),
         identity=chosen,
         recent_days=int(por.get("recent_days", 30)),
         max_upload_mb=int(por.get("max_upload_mb", 200)),

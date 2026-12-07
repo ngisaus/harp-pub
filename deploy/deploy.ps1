@@ -85,7 +85,10 @@ Write-Host "  set"
 Step 4 "terraform plan"
 Push-Location cloud\terraform
 try {
-    terraform init "-backend-config=$Backend" -input=false | Out-Null
+    # -reconfigure: the folder may last have been pointed at another
+    # project's state (dev, then prd). It points at this one's and never
+    # copies state from one to the other.
+    terraform init -reconfigure "-backend-config=$Backend" -input=false | Out-Null
     if ($LASTEXITCODE -ne 0) { Stop-Here "terraform init failed - run it by hand to see why." }
     # Windows PowerShell treats a native program's stderr as an error when
     # "Stop" is set and stderr is redirected; terraform writes warnings there.

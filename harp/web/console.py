@@ -32,7 +32,8 @@ def create_app(cfg, data, verifier=None):
 
     def page(request, template, p, nav, **ctx):
         ctx.update({"me": p, "cfg": cfg, "nav": nav,
-                    "lock": data.lock_holder(), "app": "console"})
+                    "lock": data.lock_holder(), "app": "console",
+                    "late": data.flags()})
         return templates.TemplateResponse(request, "console/" + template, ctx)
 
     def ok(message, **extra):
@@ -198,6 +199,13 @@ def create_app(cfg, data, verifier=None):
         eid = data.rerun(p.email, b.get("month", ""),
                          b.get("submission", ""))
         return ok("Run started", go="/live/" + eid)
+
+    @app.post("/api/flags/close")
+    async def close_flag(request: Request, p=Depends(person)):
+        b = await request.json()
+        data.close_flag(p.email, str(b.get("month", "")),
+                        str(b.get("submission", "")), str(b.get("note", "")))
+        return ok("Marked as dealt with")
 
     @app.post("/api/load")
     async def load(request: Request, p=Depends(person)):

@@ -5,8 +5,8 @@
 <div class="signin card">
 <h2>Sign in</h2>
 <p class="muted">Use the same account you use for TraceMark.</p>
-{% if "microsoft.com" in cfg.providers %}<button class="btn go" onclick="signIn('microsoft.com')">Sign in with Microsoft</button>{% endif %}
-{% if "google.com" in cfg.providers %}<button class="btn {{ 'go' if 'microsoft.com' not in cfg.providers }}" onclick="signIn('google.com')">Sign in with Google</button>{% endif %}
+{% set names = {"microsoft.com": "Microsoft", "google.com": "Google"} %}
+{% for pid in cfg.providers if pid != "password" %}<button class="btn {{ 'go' if loop.first }}" onclick="signIn({{ pid|tojson|forceescape }})">Sign in with {{ cfg.provider_labels.get(pid) or names.get(pid) or pid }}</button>{% endfor %}
 {% if "password" in cfg.providers %}<div style="text-align:left;margin-top:16px"><label for="em">Email</label><input type="text" id="em" style="width:100%" autocomplete="username">
 <label for="pw" style="margin-top:8px">Password</label><input type="password" id="pw" style="width:100%" autocomplete="current-password" onkeydown="if(event.key==='Enter')signIn('password')">
 <button class="btn" onclick="signIn('password')">Sign in</button></div>{% endif %}
@@ -35,7 +35,9 @@ async function signIn(kind) {
     let cred;
     if (kind === "password") cred = await fbAuth.signInWithEmailAndPassword(document.getElementById("em").value.trim(), document.getElementById("pw").value);
     else {
-      const p = kind === "google.com" ? new firebase.auth.GoogleAuthProvider() : new firebase.auth.OAuthProvider("microsoft.com");
+      const p = kind === "google.com" ? new firebase.auth.GoogleAuthProvider()
+        : kind.startsWith("saml.") ? new firebase.auth.SAMLAuthProvider(kind)
+        : new firebase.auth.OAuthProvider(kind);
       {% if cfg.microsoft_tenant %}if (kind === "microsoft.com") p.setCustomParameters({tenant: {{ cfg.microsoft_tenant|jsjson }}});{% endif %}
       cred = await fbAuth.signInWithPopup(p);
     }

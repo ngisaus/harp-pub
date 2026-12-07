@@ -128,3 +128,20 @@ def test_intake_drops_reads_month_folder_and_submissions(tmp_path):
 def test_intake_drops_missing_root():
     from harp.cli import _intake_drops
     assert _intake_drops("/no/such/intake") == []
+
+
+def test_months_up_to_legacy_until_run_on_the_legacy_service(monkeypatch):
+    from harp import cli
+    got = {}
+    monkeypatch.setattr(cli, "cmd_run",
+                        lambda cfg, args: got.update(
+                            det=dict(cfg.sources.get("detection") or {})) or 0)
+    cli.main(["--config", "harmac-dev", "run", "x", "--month", "2026-10"])
+    assert got["det"]["service"] == "legacy"
+    cli.main(["--config", "harmac-dev", "run", "x", "--month", "2026-11",
+              "--detection-run", "fw-1"])
+    assert got["det"].get("service") != "legacy"
+    assert got["det"]["run_id"] == "fw-1"
+    cli.main(["--config", "harmac-dev", "run", "x", "--month", "2026-10",
+              "--service", "fellwatch"])
+    assert got["det"]["service"] == "fellwatch"

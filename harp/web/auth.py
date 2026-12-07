@@ -137,6 +137,9 @@ def portal_person(cookies, cfg, verifier=None) -> Person:
         email = str(claims.get("email") or "").lower()
         provider = str((claims.get("firebase") or {}).get(
             "sign_in_provider", ""))
+        tenant = str((claims.get("firebase") or {}).get("tenant", "") or "")
+        if (getattr(cfg, "auth_tenant", "") or "") != tenant:
+            raise Refused("sign-in is for another tenant")
         if cfg.providers and provider not in cfg.providers:
             raise Refused("sign in with {}".format(" or ".join(cfg.providers)))
     role = portal_role(email, cfg)

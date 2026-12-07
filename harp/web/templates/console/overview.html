@@ -3,6 +3,16 @@
 {% block main %}
 <div class="head"><div><h1>Overview</h1><div class="muted">Next expected drop: <b>{{ next_month|month_name }}</b></div></div>
   <div class="actions"><a class="btn" href="/months/{{ next_month }}">{{ icon('upload')|safe }} Upload a drop</a><a class="btn" href="/command">{{ icon('command')|safe }} Command</a></div></div>
+{% for f in late %}<div class="card late" id="late-{{ f.submission }}"><div class="row"><h2 style="margin:0;color:var(--red)">Late files: {{ f.month|month_name }}</h2>
+<span class="muted small">{{ f.submission }} · {{ f.files|length }} file(s) · sent by {{ f.by }}, {{ f.at|when }} · nothing has run</span></div>
+<table style="margin-top:8px"><tr><th>Files</th><th>What to do</th></tr>
+{% for kind, a in f.advice.items() %}<tr><td class="small">{{ a.files|join(", ") }}</td><td class="small"><b>{{ a.action }}</b></td></tr>{% else %}<tr><td colspan="2" class="muted">{{ f.files|join(", ") }}</td></tr>{% endfor %}</table>
+{% if me.can_change %}<div class="row" style="margin-top:10px">
+<a class="btn" href="/months/{{ f.month }}">Open {{ f.month|month_name }}</a>
+{% if "rerun" in f.advice %}<button class="btn" onclick="HARP.act(this,'/api/rerun',{month:'{{ f.month }}',submission:'all'},'Run {{ f.month }} on every file sent for it, pinned to the detection run it was made on? The month then waits for approval as usual.')">Run the month on every file sent</button>{% endif %}
+{% if "package" in f.advice %}<a class="btn" href="/packages">{{ icon('package')|safe }} Packages</a>{% endif %}
+<button class="btn go" style="margin-left:auto" onclick="const n=prompt('What was done? (optional)');if(n!==null)HARP.act(this,'/api/flags/close',{month:'{{ f.month }}',submission:'{{ f.submission }}',note:n})">{{ icon('check')|safe }} Dealt with</button></div>{% endif %}
+</div>{% endfor %}
 <div class="grid g4">
   <div class="card stat"><b>{{ "On" if settings.auto_approve else "Off" }}</b><span>Auto-approve clean months</span></div>
   <div class="card stat"><b>{{ "On" if settings.auto_load else "Off" }}</b><span>Auto-load{% if settings.load_target %} to {{ settings.load_target }}{% endif %}</span></div>

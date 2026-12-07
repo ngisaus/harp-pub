@@ -161,6 +161,33 @@ def _shipment(advice: dict) -> dict:
     }
 
 
+def _walkback_cover(batches, target) -> dict:
+    """What the walkback reached against what it aims for.
+
+    A lot whose deliveries run out before twice the lot is covered used to
+    say it covered the target anyway. Now it says how far it got and flags
+    itself short (Michael, 1 Dec)."""
+    target = float(target or 200)
+    worst = None
+    short: dict = {}
+    for b in batches:
+        for sp, need in (getattr(b, "required_bdt", None) or {}).items():
+            if need and need > 0:
+                got = (getattr(b, "covered_bdt", None) or {}).get(sp, 0.0)
+                pct = min(target, target * got / need)
+                worst = pct if worst is None else min(worst, pct)
+        for sp, v in (getattr(b, "short", None) or {}).items():
+            short[sp] = round(short.get(sp, 0.0) + v, 1)
+    shown = int(target) if target.is_integer() else target
+    out = {"targetPercentOfLot": shown,
+           "coversPercentOfLot": shown if worst is None or not short
+           else round(worst, 1)}
+    if short:
+        out["short"] = True
+        out["shortBySpeciesBDT"] = short
+    return out
+
+
 def build(lot, batches: list, features: list, details: dict,
           profile: dict, months: list, suppliers: dict,
           harp_version: str = "", validation: dict | None = None,
@@ -230,8 +257,12 @@ def build(lot, batches: list, features: list, details: dict,
                          "unit": "ADMT", "basis": "air-dry metric tonnes"},
             "unitCount": {"bales": shipped("bales"),
                           "units": shipped("units")},
-            "countryOfOrigin": (max(countries, key=countries.get)
-                                if countries else None),
+            # Every country the walkback reached, largest share first, as
+            # one string ("CA" or "CA, US") so the field keeps its type.
+            # It used to name only the largest (Michael, 1 Dec).
+            "countryOfOrigin": (", ".join(sorted(
+                countries, key=lambda c: (-countries[c], c)))
+                if countries else None),
         },
         "materialComposition": _composition(lot, details, profile),
         "parties": {
@@ -243,8 +274,8 @@ def build(lot, batches: list, features: list, details: dict,
             "method": "HARP - Harvest Area Resolution Pipeline",
             "summary": profile.get("traceability_summary"),
             "resolutionBasis": profile.get("resolution_basis"),
-            "walkback": {
-                "coversPercentOfLot": profile.get("walkback_percent", 200),
+            "walkback": _walkback_cover(batches,
+                                        profile.get("walkback_percent", 200)) | {
                 "reachedBackTo": str(min(b.reached for b in batches)),
                 "months": sorted(months),
                 "supplierCount": len(suppliers),

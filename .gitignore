@@ -42,3 +42,6 @@ cloud/terraform/*.plan
 harp-library/
 harp-quarantine/
 *.log
+
+# a cloud rerun of a month on every file sent (cloudrun.merge_month)
+_merged/

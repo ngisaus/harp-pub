@@ -10,6 +10,68 @@ to match the package.
 
 ---
 
+## 0.72.0 — Late files wait for an admin, and every timber mark extract counts
+
+- **Private timber mark extracts are kept in a registry and every run reads
+  all of them.** Harmac's extracts are snapshots, not cumulative, and a run
+  read only its own month's drop. Each extract that arrives is copied into
+  `data/registry/private_marks` (the config's `extracts_dir`, which now points
+  there), skipping any whose content is already in it and never replacing a
+  file. Each run also sweeps the whole intake for extracts sent for other
+  months; what each workbook turned out to be is kept in `_seen.json` so it
+  is looked at once. `--private-marks DIR` still wins.
+- **Lot ids with a space can be packaged.** "ALB-19 B", "COAST-398 A": the
+  portal said "not a lot id". Typed lot ids now split on commas only. The
+  cloud's package step finds a lot's folder whatever its case (a shipment's
+  lot is read upper case; SAMW-34 and Samw-34 are two lots).
+- **Files sent for a month that already has files are held for an admin**
+  (Michael, 2 Dec). They go in as the next `YYYY-MM-00N` but nothing runs.
+  The client sees: thanks, these need review by NGIS, please stand by. The
+  console shows a red banner on every page and a card on the Overview that
+  sorts the files by what they need: shipment advice or lot details,
+  rebuild the package (no rerun); lot list, re-export (no rerun); supply list,
+  deliveries, log deliveries, declarations or extracts, decide on a rerun.
+  Buttons: open the month, run the month on every file sent, packages, and
+  Dealt with (with a note). Recorded in `portal/flags/<month>/<sub>.json` and
+  the activity log.
+- **`pipeline <month> all`** runs a month on every file sent for it (loose
+  files first, then each send in order; a later file of the same name wins),
+  pinned to the Fellwatch run the shelved month was made on. The merged
+  folder is `_merged/`, outside the state. Offered on a month's console page
+  as "every file sent".
+- **`harp run --detection-run ID`** pins Fellwatch to one layer build.
+- **`sources.detection.legacy_until: 2026-10`**: a run or detect for a month
+  up to then uses the legacy service unless `--service` says otherwise.
+  Fellwatch from November.
+- **Packages for a month with a late send no longer fail**: the lot list is
+  taken from the newest submission that has a spreadsheet, not the newest.
+- **A lot whose walkback is short of 200% says so in its package**:
+  `walkback.coversPercentOfLot` is what it reached, beside
+  `targetPercentOfLot`, with `short` and `shortBySpeciesBDT`. The export
+  still writes the lot and lists each short one by name.
+- `countryOfOrigin` names every country the walkback reached, largest share
+  first ("CA, US"); it used to name only the largest.
+- Times on the pages are Vancouver time (`tzdata` added to the web extras).
+- Header logos 12% larger. The lot package tables sort by any column.
+- `tools/intake_tidy.py` moves a month's loose files into `YYYY-MM-001`
+  where the month has no submission folders (October 2026); a month with
+  both is reported and left. Plans unless `--go`.
+- **Ready for PRD.** `harmac-tm-prd.yaml` has a `cloud:` section (TraceMark
+  PRD's sign-in, PRD the only load target) and `tfvars/prd.*` exist. The
+  portal's sign-in takes any provider TraceMark has enabled: `microsoft.com`,
+  `google.com`, or an `oidc.*` / `saml.*` id named by `provider_labels`, and
+  an Identity Platform tenant (`auth_tenant`) if the project uses them.
+  `deploy.ps1` runs `terraform init -reconfigure`, so pointing the folder at
+  another project's state never offers to copy one into the other.
+- `cloud/setup.ps1 -Step migrate -Skip "a,b,c"`: run folders (left out of
+  `data\outbox`) and months (left out of `harp-library\pending`) not to copy
+  up. Used for PRD to leave the superseded runs and unapproved pendings behind.
+- **Deployed to TraceMark PRD on 7 Dec** (`docs/HARP_Cloud_Deployment_Handover_v0_3.md`).
+- Not done: emails from the portal. They need a sending account and its
+  credentials; the console flag is the admin's notice for now.
+
+---
+
 ## 0.71.2 — Where a month has got to, in the portal
 
 - **Each month shows its journey: Sent → Processed → Approved → In

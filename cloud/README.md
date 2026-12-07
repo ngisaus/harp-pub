@@ -17,8 +17,9 @@ local uses them. The same code goes into the image.
 ## Harmac's TraceMark projects (Terraform)
 
 The resources, job and access are Terraform (`cloud/terraform`); `setup.ps1`
-builds, migrates and adds the key. Dev first: `ngis-harmac-tms-dev-uswe1`.
-TEST later with its own `tfvars/tst.*`. Windows PowerShell 5.1: arguments
+builds, migrates and adds the key. DEV: `ngis-harmac-tms-dev-uswe1`; PRD:
+`ngis-harmac-tms-prd-uswe1` (live, section below). TEST later with its own
+`tfvars/tst.*`. Windows PowerShell 5.1: arguments
 starting with `-` that contain a dot are quoted.
 
 **Once per machine** - Terraform's own sign-in (separate from gcloud's; click
@@ -95,6 +96,51 @@ Notes:
   may remove it: tell James before the cloud starts loading.
 - Species (Earth Engine) needs `harp-runner` registered for Earth Engine:
   ask James. Without it a month runs, minus species.
+
+## TraceMark PRD (`ngis-harmac-tms-prd-uswe1`) - live from 7 Dec 2026
+
+The same steps as DEV, with `tfvars/prd.*` and the config `harmac-tm-prd`
+(its `cloud:` section: TraceMark PRD's sign-in, PRD the only load target).
+What was done, and what differs from DEV:
+
+    gcloud auth application-default set-quota-project ngis-harmac-tms-prd-uswe1
+    gcloud storage buckets create gs://ngis-harmac-tms-prd-uswe1-harp-tfstate --location=us-west1 --uniform-bucket-level-access --project ngis-harmac-tms-prd-uswe1
+    gcloud storage buckets update gs://ngis-harmac-tms-prd-uswe1-harp-tfstate --versioning
+    cd cloud\terraform
+    terraform init -reconfigure "-backend-config=tfvars/prd.backend"
+    terraform plan "-var-file=tfvars/prd.tfvars" "-out=prd.plan"      # 24 to add, first time
+    terraform apply prd.plan
+    cd ..\..
+    powershell -ExecutionPolicy Bypass -File .\cloud\setup.ps1 -Project ngis-harmac-tms-prd-uswe1 -Step key
+    python pack_source.py --cloud
+    powershell -ExecutionPolicy Bypass -File .\deploy\deploy.ps1 -Target prd -Project ngis-harmac-tms-prd-uswe1
+    powershell -ExecutionPolicy Bypass -File .\cloud\setup.ps1 -Project ngis-harmac-tms-prd-uswe1 -Step portaldomain
+    powershell -ExecutionPolicy Bypass -File .\cloud\setup.ps1 -Project ngis-harmac-tms-prd-uswe1 -Step migrate -Skip "RUN-FOLDER-1,RUN-FOLDER-2,2026-08"
+
+- **`-reconfigure`** every time the folder switches between dev and prd
+  state; `deploy.ps1` does it. Without it Terraform offers to copy one
+  project's state into the other.
+- **`-Skip`** on migrate: comma-separated run folder names (left out of
+  `data\outbox`) and months (left out of `harp-library\pending`). Delete
+  `%USERPROFILE%\harp-state` first if an earlier migrate filled it:
+  robocopy keeps excluded folders already in the holding copy.
+- **The console's IAP needs its own OAuth client** (Google's default only
+  admits the project's organisation, and `ngis.ie` is outside TraceMark
+  PRD's). Once, in the Cloud Console of the project: APIs & Services,
+  Credentials, OAuth client ID, Web application, "HARP console IAP". Add the
+  redirect URI `https://iap.googleapis.com/v1/oauth/clientIds/CLIENT-ID:handleRedirect`.
+  Then set it with `gcloud iap settings set` from a temporary YAML holding
+  `accessSettings.oauthSettings.clientId` and `clientSecret` (typed with
+  `Read-Host -AsSecureString`, file deleted at once). Do not edit the
+  project's OAuth consent screen: it is TraceMark's. Not in Terraform, so
+  applies never undo it.
+- **Species:** `harp-runner@ngis-harmac-tms-prd-uswe1` needs
+  `roles/earthengine.viewer` and `roles/serviceusage.serviceUsageConsumer` on
+  `eo-sandbox` (the config's species project). Granted 7 Dec.
+- After a PRD deploy, set the quota project back to DEV before working on DEV.
+
+From 7 Dec the PRD cloud is PRD's only loader; the laptop no longer loads
+PRD. Current state of the deployment: `docs/HARP_Cloud_Deployment_Handover_v0_3.md`.
 
 ## The first prototype (`ngis-tracemark-eo-dev`)
 

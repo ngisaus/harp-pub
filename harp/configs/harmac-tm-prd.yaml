@@ -235,6 +235,10 @@ sources:
       start_after: "2025-07-01"
 
   detection:
+    # Months up to and including this one were declared on the legacy
+    # service (its layer was rebuilt 21 Oct 2026) and rerun on it; Fellwatch
+    # from the month after. `--service` on the command line still wins.
+    legacy_until: 2026-10
     # The largest submission the service is given at once.
     #
     # The union is split into batches of whole parts under this size; the
@@ -306,7 +310,7 @@ sources:
     # The extracts are NOT cumulative: the most recently processed file covers
     # 27.7% of the year, so every file is unioned. Needs the bcparcel package.
     enabled: true
-    extracts_dir: ./data/registry/bc_private_timber_marks
+    extracts_dir: ./data/registry/private_marks
 
 resolution:
   # A raw client list needs no curation. These only fill gaps in it.
@@ -315,3 +319,50 @@ resolution:
   # Apply the completion rule to returned rows rather than in the query - a
   # date predicate forces a full scan of 222,129 blocks.
   apply_completion_rule: true
+
+cloud:
+  # HARP deployed in TraceMark PRD (ngis-harmac-tms-prd-uswe1): the console,
+  # the portal Harmac uses, and the job. Terraform var config = harmac-tm-prd.
+  # Access lists live here, never in code. Read by harp/web/settings.py.
+  client: Harmac Pacific
+  environment: PRD
+  timezone: America/Vancouver
+  state_prefix: state
+  export_from: 2026-01
+  console:
+    admins:
+      - michael.sample@ngis.ie
+      - zafer.balbous@ngis.com.au
+    viewer_domains: [ngis.ie, ngis.com.au, apps.ngis.com.au]
+    iap_domains: [ngis.ie, apps.ngis.com.au]
+    viewers: []
+  portal:
+    # TraceMark PRD's own sign-in, unchanged: Harmac's people have their
+    # accounts here. Needs the portal's address on PRD's authorised domains
+    # (cloud/setup.ps1 -Step portaldomain, with James's OK).
+    identity: prd
+    identities:
+      prd:
+        identity_project: ngis-harmac-tms-prd-uswe1
+        firebase_auth_domain: ngis-harmac-tms-prd-uswe1.firebaseapp.com
+        # Set from what TraceMark PRD's Identity Platform actually has
+        # enabled (checked before the first deploy). microsoft.com is the
+        # built-in Microsoft provider; an oidc.* or saml.* id is used as is,
+        # named on its button by provider_labels.
+        providers: [microsoft.com, google.com]
+        provider_labels: {}
+        # Harmac's Entra tenant id (public: harmacpacific.com's OpenID
+        # discovery document). Used if the Microsoft app is single-tenant.
+        microsoft_tenant: 972b3a26-cf6b-4b57-ab13-5561a68ece9e
+        # Only if PRD's Identity Platform uses tenants.
+        auth_tenant: ""
+        tracemark_url: https://harmac.tracemark.com
+    allowed_domains: [harmacpacific.com]
+    allowed: []
+    support_email: michael.sample@ngis.ie
+    max_upload_mb: 200
+  targets:
+    # The job in PRD loads PRD only; it has no access to DEV or TEST.
+    harmac-tm-prd:
+      label: PRD
+      app: https://harmac.tracemark.com
